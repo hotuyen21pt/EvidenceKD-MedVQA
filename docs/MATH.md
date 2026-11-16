@@ -10,7 +10,7 @@ Ký hiệu chung:
 |---|---|
 | $I$ | ảnh X-quang ngực |
 | $Q$ | câu hỏi |
-| $a^\*$ | đáp án đúng (đã bỏ token `<loc>`) |
+| $a^*$ | đáp án đúng (đã bỏ token `<loc>`) |
 | $\mathcal R = \{R_1 \dots R_M\}$ | tập vùng ứng viên (finding regions) |
 | $\mathcal A$ | 4 vùng giải phẫu `A_thorax, A_heart, A_lung_left, A_lung_right` |
 | $\mathcal F$ | bảng fact suy ra bằng luật |
@@ -87,14 +87,14 @@ $$\bar b(C) = \frac{1}{|C|}\sum_{b \in C} (x_{\min}, y_{\min}, x_{\max}, y_{\max
 
 **Bước 3 — giữ lại số người đồng thuận:**
 
-$$n_{\text{raters}}(C) = \big|\{\,\mathrm{rad\_id}(b) : b \in C\,\}\big|$$
+$$n_{\text{raters}}(C) = \big|\{\,\texttt{rad_id}(b) : b \in C\,\}\big|$$
 
 $n_{\text{raters}}$ **không bị trung bình hoá đi** — đó chính là tín hiệu phân
 biệt SUPPORTED / INSUFFICIENT.
 
 **Bước 4 — sắp xếp xác định** (để `region_id` ổn định giữa các lần chạy):
 
-$$\text{sort by } (-n_{\text{raters}},\ -A,\ \text{class\_name})$$
+$$\text{sort by } (-n_{\text{raters}},\ -A,\ \text{class_name})$$
 
 ### 2.1 Mức đồng thuận → trạng thái bằng chứng
 `src/evidencekd/data/boxes.py:220`
@@ -178,7 +178,7 @@ $$\mathrm{extent} = \begin{cases}
 \textbf{moderate}   & 0.10 \le \rho < 0.33 \\
 \textbf{extensive}  & \rho \ge 0.33
 \end{cases}
-\qquad \texttt{EXTENT\_BANDS} = (0.10,\ 0.33)$$
+\qquad \texttt{EXTENT_BANDS} = (0.10,\ 0.33)$$
 
 Nếu $A_{\mathrm{lung}}$ không xác định → trả `None`. Một khẳng định "lan rộng"
 không có mẫu số là khẳng định bịa.
@@ -211,8 +211,8 @@ Mọi cặp không thứ tự $(c_a, c_b),\ a<b$ trong tập lớp hiện diện
 ### 4.1 Từ annotation (train, QA+Full)
 `src/evidencekd/data/regions.py:110`
 
-$$\mathcal R = \mathrm{top}_{M}\Big(\big\{\,f \in \mathrm{boxes\_fused} :
-\mathrm{class}(f) \in \texttt{VQA\_CLASSES},\ n_{\text{raters}}(f) \ge 1,\ A(f)>0 \,\big\}\Big)$$
+$$\mathcal R = \mathrm{top}_{M}\Big(\big\{\,f \in \texttt{boxes_fused} :
+\mathrm{class}(f) \in \texttt{VQA_CLASSES},\ n_{\text{raters}}(f) \ge 1,\ A(f)>0 \,\big\}\Big)$$
 
 sắp xếp theo $(-n_{\text{raters}},\ -A,\ \text{class})$, $M = 8$ (`max_regions`).
 Tức $R_{01}$ luôn là tổn thương được đồng thuận nhiều nhất.
@@ -239,22 +239,22 @@ $$G_c = \big\{\,R_i \in \mathcal R_{\text{finding}} \ :\ \mathrm{class}(R_i) = \
 ### 5.1 Multi-hot nhãn bệnh (chế độ `qa_full`)
 `qa_labels.py:55`
 
-$$y_c = \mathbb 1\big[\,\exists\, f \in \mathrm{boxes\_fused} : \mathrm{class}(f) = c \,\big], \qquad c = 1 \dots 14$$
+$$y_c = \mathbb 1\big[\,\exists\, f \in \texttt{boxes_fused} : \mathrm{class}(f) = c \,\big], \qquad c = 1 \dots 14$$
 
-Sửa chữa: nếu lớp được hỏi $c^\*$ có $y_{c^\*} = 0$ (không có box riêng,
-`repair_method = unavailable`) thì vẫn **ép** $y_{c^\*} \leftarrow 1$, vì bản
+Sửa chữa: nếu lớp được hỏi $c^*$ có $y_{c^*} = 0$ (không có box riêng,
+`repair_method = unavailable`) thì vẫn **ép** $y_{c^*} \leftarrow 1$, vì bản
 release khẳng định nó có mặt.
 
 ### 5.2 Chế độ `qa_only`
 
-$$y_c = \mathbb 1[\,c = c^\*\,], \qquad \text{side/count đọc từ văn bản đáp án qua } \texttt{answer\_norm}$$
+$$y_c = \mathbb 1[\,c = c^*\,], \qquad \text{side/count đọc từ văn bản đáp án qua } \texttt{answer_norm}$$
 
 ### 5.3 Nhãn âm tổng hợp
 `src/evidencekd/data/negatives.py:48`
 
 Số câu "No" mong muốn cho lớp $c$:
 
-$$n^{-}_c = \big\lfloor\, n^{+}_c \cdot r \,\big\rceil, \qquad r = 0.5 \ \ (\texttt{negatives\_ratio})$$
+$$n^{-}_c = \big\lfloor\, n^{+}_c \cdot r \,\big\rceil, \qquad r = 0.5 \ \ (\texttt{negatives_ratio})$$
 
 với $n^{+}_c$ là số cặp QA dương của lớp $c$ trong train. Pool ứng viên = ảnh
 VQA **không có** box lớp $c$, cộng ảnh VinDr "No finding" ngoài tập VQA.
@@ -340,7 +340,7 @@ chuyển hết sang null slot: $G_c \leftarrow \{\varnothing\}$.
 
 Với từng vùng $j$, bỏ token vùng đó rồi đo độ tụt của logit lớp được hỏi:
 
-$$d_j = \max\!\Big(0,\ \log\sigma\big(z_{c^\*}\big) - \log\sigma\big(z_{c^\*}^{\setminus j}\big)\Big)\cdot \mathbb 1[\text{mask}_j]$$
+$$d_j = \max\!\Big(0,\ \log\sigma\big(z_{c^*}\big) - \log\sigma\big(z_{c^*}^{\setminus j}\big)\Big)\cdot \mathbb 1[\text{mask}_j]$$
 
 $$\pi^{cf} = \mathrm{softmax}\big([d_1 \dots d_M,\ 0]\big)$$
 
@@ -374,14 +374,14 @@ Stage 1 tắt hai số hạng cuối. **Tất cả đều là lựa chọn cấu
 ### 7.1 Log-xác suất đáp án của teacher
 `src/evidencekd/teacher/medgemma.py:159`
 
-$$\log p_T(a^\* \mid I, Q) = \frac{1}{|a^\*|}\sum_{t=1}^{|a^\*|} \log p_T\big(a^\*_t \mid a^\*_{<t},\ I,\ Q\big)$$
+$$\log p_T(a^* \mid I, Q) = \frac{1}{|a^*|}\sum_{t=1}^{|a^*|} \log p_T\big(a^*_t \mid a^*_{<t},\ I,\ Q\big)$$
 
 Đây là **trung bình** theo token (không phải tổng) — nên không thiên vị đáp án ngắn.
 
 ### 7.2 Độ liên quan phản thực
 `kd_r.py:53`
 
-$$\boxed{\ r^T_i = \max\Big(0,\ \log p_T(a^\* \mid I, Q) - \log p_T(a^\* \mid I_{\setminus i}, Q)\Big)\ }$$
+$$\boxed{\ r^T_i = \max\Big(0,\ \log p_T(a^* \mid I, Q) - \log p_T(a^* \mid I_{\setminus i}, Q)\Big)\ }$$
 
 Clip về 0 là **không thể cấu hình lại** (README "Decisions that must not be
 reverted"): một vùng mà che đi lại làm teacher *tự tin hơn* không phải bằng
@@ -415,14 +415,14 @@ tính là target).
 ### 7.5 Confidence hiệu chỉnh nhiệt độ
 `src/evidencekd/teacher/kd_r_targets.py:160`
 
-$$c_n = \min\Big(1,\ \exp\big(\log p_T(a^\*\mid I,Q)\,/\,T\big)\Big)$$
+$$c_n = \min\Big(1,\ \exp\big(\log p_T(a^*\mid I,Q)\,/\,T\big)\Big)$$
 
 $T$ fit trên split `tune`. Logit thô **không phải** xác suất hiệu chỉnh (master prompt §10.5).
 
 ### 7.6 Cổng chọn mẫu
 `kd_r.py:151` · `configs/kd_r.yaml:gate`
 
-$$\boxed{\ w_n = \mathbb 1\big[\hat a^T_n = a^\*_n\big]\cdot \mathbb 1\big[m_n \ge \delta\big]\cdot c_n\ }
+$$\boxed{\ w_n = \mathbb 1\big[\hat a^T_n = a^*_n\big]\cdot \mathbb 1\big[m_n \ge \delta\big]\cdot c_n\ }
 \qquad \delta = 0.5$$
 
 Ba công tắc `use_correctness / use_mass / use_confidence` phục vụ **Bảng E**
@@ -451,7 +451,7 @@ $$\boxed{\ \mathcal L_{\text{KD-R}} = \frac{\sum_n w_n\, D_{\mathrm{KL}}\!\big(\
 
 Bản torch tính trực tiếp từ logit student để ổn định số học:
 
-$$D_{\mathrm{KL}} = \sum_k \pi^T_k\Big(\log \max(\pi^T_k,\ 10^{-12}) - \mathrm{log\_softmax}(\ell^S)_k\Big)$$
+$$D_{\mathrm{KL}} = \sum_k \pi^T_k\Big(\log \max(\pi^T_k,\ 10^{-12}) - \texttt{log_softmax}(\ell^S)_k\Big)$$
 
 Batch bị gate sạch ($\sum w_n = 0$) trả về $0$ — không gradient, và đó là đúng.
 
@@ -513,7 +513,7 @@ Nối cả 3 sẽ lặp một quan sát ba lần và dạy student dài dòng �
 ### 9.1 Chọn bằng chứng từ pointer
 `src/evidencekd/inference/answer_lock.py:140`
 
-$$\textsf{NO\_SUPPORT} \iff \pi^S_\varnothing \ \ge\ \max_j \pi^S_j$$
+$$\textsf{NO_SUPPORT} \iff \pi^S_\varnothing \ \ge\ \max_j \pi^S_j$$
 
 Ngược lại:
 
@@ -526,7 +526,7 @@ Không bao giờ bịa region id.
 `src/evidencekd/inference/pipeline.py:46,74`
 
 $$\mathcal P = \{\,c : p_{\text{img}}(c) \ge \theta_{\text{find}}\,\}, \qquad
-\text{present} = \big[c^\* \in \mathcal P\big] \ \wedge\ \big[p_{\text{yes}} \ge \theta_{\text{yes}}\big]$$
+\text{present} = \big[c^* \in \mathcal P\big] \ \wedge\ \big[p_{\text{yes}} \ge \theta_{\text{yes}}\big]$$
 
 Mặc định $\theta_{\text{find}} = 0.5,\ \theta_{\text{yes}} = 0.5,\ \theta_{\text{abs}} = 0.3$.
 
@@ -537,7 +537,7 @@ $$\mathrm{side} = \arg\max_s p_{\text{side}}(s), \qquad \mathrm{count} = \arg\ma
 
 Trên split `tune` (= val trừ test), quét $\theta \in \{0.10,\ 0.15,\ \dots,\ 0.90\}$:
 
-$$\theta^\* = \arg\max_\theta\ \frac{2\,\mathrm{TP}(\theta)}{2\,\mathrm{TP}(\theta) + \mathrm{FP}(\theta) + \mathrm{FN}(\theta)}$$
+$$\theta^* = \arg\max_\theta\ \frac{2\,\mathrm{TP}(\theta)}{2\,\mathrm{TP}(\theta) + \mathrm{FP}(\theta) + \mathrm{FN}(\theta)}$$
 
 với TP/FP/FN gộp **mức ảnh** giữa tập lớp dự đoán và `vqa_classes_present`.
 Test **không bao giờ** tham gia việc chọn ngưỡng.
@@ -598,7 +598,7 @@ Không có box dự đoán ⟹ $\mathrm{IoU} = 0$ (không bỏ mẫu).
 
 ### 10.6 Count MAE (Bảng A)
 
-$$\mathrm{MAE} = \frac{1}{N}\sum_n \big|\hat k_n - k^{gt}_n\big| \qquad \text{(chỉ câu \texttt{How\_many})}$$
+$$\mathrm{MAE} = \frac{1}{N}\sum_n \big|\hat k_n - k^{gt}_n\big| \qquad \text{(chỉ câu \texttt{How_many})}$$
 
 ### 10.7 Các chỉ số mệnh đề (Bảng C)
 `tables_spec.py:125-148`
@@ -607,7 +607,7 @@ $$\text{Supported-claim P} = \frac{\#\{\text{obs}: \mathrm{status}=\textsf{suppo
 \qquad
 \text{Contradiction rate} = \frac{\#\{\text{obs}: \mathrm{status}=\textsf{contradicted}\}}{\#\text{obs}}$$
 
-$$\text{Citation P} = \frac{\#\{\text{trích dẫn } R : \exists\,b \in \text{boxes\_raw},\ \mathrm{class}(b)=\mathrm{label}(R) \wedge \mathrm{IoU}(R,b) \ge 0.5\}}{\#\text{trích dẫn}}$$
+$$\text{Citation P} = \frac{\#\{\text{trích dẫn } R : \exists\,b \in \text{boxes_raw},\ \mathrm{class}(b)=\mathrm{label}(R) \wedge \mathrm{IoU}(R,b) \ge 0.5\}}{\#\text{trích dẫn}}$$
 
 $$\text{Citation R} = \frac{\#\{\text{mẫu có ít nhất một vùng được trích dẫn khớp } b^{gt}\}}{\#\text{mẫu có } b^{gt}}$$
 
@@ -697,7 +697,7 @@ Hệ số nhân learning rate:
 $$f(\text{step}) = \underbrace{\Big[0.001 + 0.999\cdot\tfrac{\text{step}}{W}\Big]_{\text{step} < W}}_{\text{warmup},\ W = 500}
 \ \times\ \prod_{m \in \mathcal M} 0.1^{\,\mathbb 1[\text{step} \ge m]}$$
 
-$\mathcal M = \{6 \times \text{steps\_per\_epoch}\}$ (`lr_milestones: [6]`), 8 epoch.
+$\mathcal M = \{6 \times \text{steps_per_epoch}\}$ (`lr_milestones: [6]`), 8 epoch.
 
 ### 13.2 Decision branch
 `configs/decision.yaml:train`

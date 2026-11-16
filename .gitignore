@@ -16,3 +16,6 @@ __pycache__/
 *.egg-info/
 .venv/
 *.pdf
+
+# MathJax bundle fetched by scripts/make_math_pdf.py (2 MB of vendor)
+docs/_assets/

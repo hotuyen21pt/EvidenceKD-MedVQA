@@ -598,10 +598,18 @@ configs/
 tests/                      180 tests, no GPU required
 docs/
   method_spec_v4.1.md       the method specification this implements
+  MATH.md                   every formula the code computes, with its file:line
   superpowers/specs/        the design of this repo on VinDr-CXR-VQA (2026-10-26)
   implementation_audit.md   Phase 0 environment/data audit
   experiment_plan.md        milestones and entry conditions
 ```
+
+`docs/MATH.md` is the formula reference: box fusion, the geometric fact table,
+the decision branch's six losses, KD-R and KD-C, the inference thresholds and
+every evaluation metric — each carrying the `file:line` that implements it, plus
+a closing section on the places that deliberately have *no* formula.
+`python scripts/make_math_pdf.py` typesets it to `docs/MATH.pdf` (MathJax, so
+the equations print rather than stay as LaTeX source).
 
 `answer_norm.py` is the **single source of truth** for answer normalisation.
 Spec §5 requires every baseline's text output to be parsed by the same rules;

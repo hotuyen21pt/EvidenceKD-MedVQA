@@ -27,7 +27,8 @@ import time
 
 from evidencekd.data.regions import load_region_sets
 from evidencekd.data.vindr_processed import load_images, load_samples, splits_from_images
-from evidencekd.kd.kd_r import counterfactual_relevance, gate_weight, target_mass, teacher_distribution
+from evidencekd.kd.kd_r import (counterfactual_relevance, expected_calibration_error, fit_temperature,
+                                gate_weight, scaled_confidence, target_mass, teacher_distribution)
 from evidencekd.models.decision_branch import load_labels
 from evidencekd.teacher.prompts import canonical_answer, teacher_named_finding
 from evidencekd.utils.config import load_config
@@ -131,20 +132,43 @@ def gate_shards(cfg, *, delta: float | None = None, temperature: float | None = 
                 random_gate: bool = False, seed: int = 0) -> dict:
     """Fill ``weight`` on every cached sample from its stored fields (spec §4.4 gate).
 
-    Confidence is temperature-scaled: ``c = exp(logp0 / T)``; ``T`` is fitted
-    on the tune split by ``calibrate`` or given. Table E ablation rows map to
-    the ``use_*`` flags and ``random_gate`` (same retention, random subset).
+    Confidence is temperature-scaled: ``c = exp(logp0 / T)``. With
+    ``temperature=None`` the spec's calibrated confidence is used: ``T`` is
+    fitted (``kd.kd_r.fit_temperature``) on the cached samples themselves,
+    against whether the teacher's free answer named the right finding. These
+    are TRAINING images — the teacher was fine-tuned on them, so the fit
+    corrects the confidence scale on the data the gate is applied to, not a
+    held-out estimate; the ECE before/after is recorded so that is visible.
+    Pass a number to fix ``T`` (``1.0`` = raw, uncalibrated). Table E ablation
+    rows map to the ``use_*`` flags and ``random_gate`` (same retention,
+    random subset).
     """
     cache_dir = os.path.join(cfg.paths.cache_dir, "kd_r")
     labels = load_labels(os.path.join(cfg.paths.derived_dir, "labels_train.jsonl"))
     delta = float(cfg.kd_r.delta if delta is None else delta)
-    T = float(temperature or 1.0)
     rows, paths = [], []
     for name in sorted(os.listdir(cache_dir)):
         if name.endswith(".jsonl"):
             paths.append(os.path.join(cache_dir, name))
+    calib: dict = {}
+    if temperature is None:
+        lps, ys = [], []
+        for p in paths:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    d = json.loads(line)
+                    if not d.get("header"):
+                        lps.append(float(d["logp_original"])); ys.append(bool(d["teacher_correct"]))
+        T = fit_temperature(lps, ys)
+        calib = {"confidence_source": "temperature_scaled", "calibration_n": len(lps),
+                 "ece_raw": round(expected_calibration_error([scaled_confidence(x, 1.0) for x in lps], ys), 4),
+                 "ece_calibrated": round(expected_calibration_error([scaled_confidence(x, T) for x in lps], ys), 4),
+                 "teacher_accuracy": round(sum(ys) / max(len(ys), 1), 4)}
+    else:
+        T = float(temperature)
+        calib = {"confidence_source": "raw" if T == 1.0 else "fixed_temperature"}
     stats = {"n": 0, "passed": 0, "teacher_wrong": 0, "mass_below_delta": 0, "zero_confidence": 0,
-             "delta": delta, "temperature": T, "mean_null_mass": 0.0, "mean_offtarget_mass": 0.0}
+             "delta": delta, "temperature": T, **calib, "mean_null_mass": 0.0, "mean_offtarget_mass": 0.0}
     for p in paths:
         new_lines = []
         with open(p, encoding="utf-8") as f:
@@ -155,7 +179,7 @@ def gate_shards(cfg, *, delta: float | None = None, temperature: float | None = 
                 lab = labels.get(d["sample_id"])
                 tgt = [i for i, rid in enumerate(d["region_ids"]) if lab and rid in lab.target_regions]
                 mass = target_mass(d["pi_t"], tgt) if tgt else 0.0
-                conf = min(1.0, math.exp(d["logp_original"] / T)) if math.isfinite(d["logp_original"]) else 0.0
+                conf = scaled_confidence(float(d["logp_original"]), T)
                 g = gate_weight(teacher_correct=bool(d["teacher_correct"]), mass=mass, confidence=conf, delta=delta,
                                 use_correctness=use_correctness, use_mass=use_mass, use_confidence=use_confidence)
                 d["mass"] = mass; d["confidence"] = conf; d["weight"] = g.weight; d["gate_reason"] = g.reason

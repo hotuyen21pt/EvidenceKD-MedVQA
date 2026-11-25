@@ -9,6 +9,13 @@
     derived/labels_train.jsonl        QALabels per training sample
 
     python -m evidencekd.data.build_regions --config configs/decision.yaml [--no-anatomy]
+        [--anatomy-weights-dir DIR] [--require-anatomy]
+
+Images whose cached anatomy is a fallback are segmented again whenever the
+segmenter is enabled: a fallback written by a session without torchxrayvision
+must not survive into one that has it. ``--require-anatomy`` exits non-zero
+when no image could be segmented, instead of silently running QA+Full on
+whole-image anatomy.
 """
 from __future__ import annotations
 
@@ -17,7 +24,7 @@ import json
 import os
 import sys
 
-from evidencekd.data.anatomy import anatomy_for, load_anatomy, segment_images
+from evidencekd.data.anatomy import FALLBACK, anatomy_for, load_anatomy, load_anatomy_sources, segment_images
 from evidencekd.data.negatives import NegativeSpec, negative_samples, normal_image_records, write_negatives
 from evidencekd.data.qa_labels import labels_for, negative_labels
 from evidencekd.data.regions import regions_from_annotation, regions_from_detections, save_region_sets
@@ -32,6 +39,10 @@ def main(argv=None) -> int:
     ap.add_argument("--config", default="configs/decision.yaml")
     ap.add_argument("--no-anatomy", action="store_true", help="skip torchxrayvision; fallback anatomy")
     ap.add_argument("--detections-dir", default=None, help="where detections_{split}.json live (default output_dir)")
+    ap.add_argument("--anatomy-weights-dir", default=None,
+                    help="folder holding pspnet_chestxray_best_model_4.pth (default ~/.torchxrayvision)")
+    ap.add_argument("--require-anatomy", action="store_true",
+                    help="fail when no image could be segmented (no silent whole-image fallback)")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     proc, ds, derived = cfg.paths.processed_dir, cfg.paths.dataset_dir, cfg.paths.derived_dir
@@ -44,11 +55,20 @@ def main(argv=None) -> int:
     if cfg.data.get("use_anatomy", True) and not args.no_anatomy:
         items = [(rec.image_id, os.path.join(ds, rec.image_path), rec.width, rec.height)
                  for rec in images.values()]
-        missing = [it for it in items if it[0] not in load_anatomy(apath)]
+        sources = load_anatomy_sources(apath)
+        # a cached fallback is "missing" too: it was written when the segmenter was absent
+        missing = [it for it in items if sources.get(it[0], FALLBACK) == FALLBACK]
         if missing:
-            segment_images(items, out_path=apath)
+            print(f"[regions] segmenting anatomy: {len(missing)} of {len(items)} images have none or a fallback")
+            segment_images(items, out_path=apath, weights_dir=args.anatomy_weights_dir)
     anat = load_anatomy(apath)
-    print(f"[regions] anatomy cache: {len(anat)} images ({'fallback for the rest' if len(anat) < len(images) else 'complete'})")
+    sources = load_anatomy_sources(apath)
+    n_seg = sum(1 for i in images if sources.get(i) not in (None, FALLBACK))
+    print(f"[regions] anatomy: {n_seg} / {len(images)} images segmented, {len(images) - n_seg} whole-image fallback")
+    if args.require_anatomy and n_seg == 0:
+        print("[regions] --require-anatomy: no image was segmented (torchxrayvision or its PSPNet weights "
+              "missing) -> refusing to build QA+Full on whole-image anatomy", file=sys.stderr)
+        return 2
 
     # --- regions -----------------------------------------------------------
     max_regions = int(cfg.data.max_regions)

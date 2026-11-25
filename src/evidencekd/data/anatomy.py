@@ -76,14 +76,29 @@ def _mask_to_box_and_area(mask, fx: float, fy: float) -> tuple[Box | None, float
     return Box(float(x0), float(y0), float(x1), float(y1), class_name=""), area
 
 
+#: The file torchxrayvision's PSPNet loads from its cache dir (it downloads it
+#: from GitHub otherwise, which a Kaggle session without internet cannot).
+TXRV_WEIGHTS_FILE = "pspnet_chestxray_best_model_4.pth"
+
+
+def load_anatomy_sources(path: str | None) -> dict[str, str]:
+    """``{image_id: source}`` — ``"txrv"`` for a real segmentation, ``"fallback"`` otherwise."""
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return {k: str(v.get("source", FALLBACK)) for k, v in json.load(f).items()}
+
+
 def segment_images(items: Iterable[tuple[str, str, int, int]], *, out_path: str,
-                   weights: str | None = None, device: str | None = None,
+                   weights_dir: str | None = None, device: str | None = None,
                    threshold: float = 0.5, batch_size: int = 8) -> dict[str, tuple[Anatomy, str]]:
     """Run torchxrayvision PSPNet over ``(image_id, png_path, orig_w, orig_h)`` items.
 
-    Falls back to :func:`fallback_anatomy` per image when the package or its
-    weights are unavailable, recording ``source`` so the fact notes can say
-    "widths from boxes" vs masks. Writes and returns the cache.
+    ``weights_dir`` is the directory holding :data:`TXRV_WEIGHTS_FILE`; it is
+    PSPNet's ``cache_dir`` (default ``~/.torchxrayvision``). Falls back to
+    :func:`fallback_anatomy` per image when the package or its weights are
+    unavailable, recording ``source`` so the fact notes can say "widths from
+    boxes" vs masks. Writes and returns the cache.
     """
     import numpy as np
     import torch
@@ -93,7 +108,8 @@ def segment_images(items: Iterable[tuple[str, str, int, int]], *, out_path: str,
     model = None
     try:
         import torchxrayvision as xrv  # type: ignore
-        model = xrv.baseline_models.chestx_det.PSPNet(weights_url=weights) if weights else xrv.baseline_models.chestx_det.PSPNet()
+        # PSPNet takes `cache_dir` (the folder of TXRV_WEIGHTS_FILE), not a URL.
+        model = xrv.baseline_models.chestx_det.PSPNet(cache_dir=weights_dir)
         model.eval()
         dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         model.to(dev)

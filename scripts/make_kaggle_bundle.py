@@ -3,6 +3,7 @@
     python scripts/make_kaggle_bundle.py --part code      # ~45 MB: src + vindr_cxr_vqa + configs + scripts + notebooks + data/processed
     python scripts/make_kaggle_bundle.py --part images    # the 4,394 VQA PNGs + CSVs (~360 MB); --all-images for all 15,000 (~1.3 GB)
     python scripts/make_kaggle_bundle.py --part weights   # COCO Faster R-CNN weights (160 MB)
+    python scripts/make_kaggle_bundle.py --part anatomy   # torchxrayvision wheel + PSPNet weights, for offline anatomy
     python scripts/make_kaggle_bundle.py --part all       # everything in one zip
     python scripts/make_kaggle_bundle.py --part repo      # snapshot of the repository itself (no data/outputs)
 
@@ -92,6 +93,41 @@ def copy_weights(stage: str, weights_dir: str) -> list[str]:
     return files
 
 
+TXRV_WHEEL = "torchxrayvision-1.5.7-py3-none-any.whl"
+TXRV_WEIGHTS = "pspnet_chestxray_best_model_4.pth"
+TXRV_WEIGHTS_URL = "https://github.com/mlmed/torchxrayvision/releases/download/v1/" + TXRV_WEIGHTS
+
+
+def fetch_anatomy(txrv_dir: str) -> None:
+    """Download the torchxrayvision wheel and PSPNet weights into ``txrv_dir`` if absent."""
+    import urllib.request
+    os.makedirs(txrv_dir, exist_ok=True)
+    if not os.path.isfile(os.path.join(txrv_dir, TXRV_WHEEL)):
+        subprocess.run([sys.executable, "-m", "pip", "download", "torchxrayvision==1.5.7", "--no-deps",
+                        "-d", txrv_dir], check=True)
+    w = os.path.join(txrv_dir, TXRV_WEIGHTS)
+    if not os.path.isfile(w):
+        print(f"downloading {TXRV_WEIGHTS_URL}")
+        urllib.request.urlretrieve(TXRV_WEIGHTS_URL, w)
+
+
+def copy_anatomy(stage: str, txrv_dir: str) -> list[str]:
+    """``txrv/<wheel>`` + ``txrv/<weights>``: what the full notebook installs offline.
+
+    The wheel is pure Python (py3-none-any) and installed with ``--no-deps``:
+    its requirements (torch, torchvision, scikit-image, pandas, imageio, ...)
+    are already in the Kaggle image.
+    """
+    fetch_anatomy(txrv_dir)
+    dst = os.path.join(stage, "txrv")
+    os.makedirs(dst, exist_ok=True)
+    out = []
+    for f in (TXRV_WHEEL, TXRV_WEIGHTS):
+        shutil.copy2(os.path.join(txrv_dir, f), dst)
+        out.append(f"{f} ({os.path.getsize(os.path.join(dst, f)) / 2**20:.1f} MB)")
+    return out
+
+
 def write_manifest(stage: str, part: str, info: dict) -> None:
     lines = [f"# EvidenceKD-MedVQA Kaggle bundle — part `{part}`", "",
              "Attach this dataset to `notebooks/kaggle_stage0_detector.ipynb` (import it into",
@@ -100,7 +136,8 @@ def write_manifest(stage: str, part: str, info: dict) -> None:
              "| `src/evidencekd` + `vindr_cxr_vqa/` | code |",
              "| `data/processed/train.jsonl` | the built dataset (disjoint test) |",
              "| `dataset/train_data/train` | VinDr PNGs + CSVs |",
-             "| `weights/*.pth` | COCO Faster R-CNN init |", ""]
+             "| `weights/*.pth` | COCO Faster R-CNN init |",
+             "| `txrv/torchxrayvision-*.whl` + `txrv/pspnet_chestxray_best_model_4.pth` | anatomy segmenter, offline |", ""]
     for k, v in info.items():
         lines.append(f"- {k}: {v}")
     with open(os.path.join(stage, "KAGGLE_README.md"), "w", encoding="utf-8") as f:
@@ -137,10 +174,12 @@ def repo_snapshot(out: str) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--part", default="code", choices=["code", "images", "weights", "all", "repo"])
+    ap.add_argument("--part", default="code", choices=["code", "images", "weights", "anatomy", "all", "repo"])
     ap.add_argument("--dataset-dir", default=os.path.join(VINDR, "dataset"))
     ap.add_argument("--processed-dir", default=os.path.join(REPO, "data", "processed"))
     ap.add_argument("--weights-dir", default=os.path.join(REPO, "weights"))
+    ap.add_argument("--txrv-dir", default=os.path.join(REPO, "weights", "txrv"),
+                    help="where the torchxrayvision wheel + PSPNet weights are kept (downloaded if absent)")
     ap.add_argument("--all-images", action="store_true", help="every PNG of train_data/train, not only the 4,394 VQA ones")
     ap.add_argument("--out", default=None)
     ap.add_argument("--keep-stage", action="store_true")
@@ -166,9 +205,11 @@ def main(argv=None) -> int:
             shutil.rmtree(os.path.join(stage, "data"))  # images part carries no JSONL
     if args.part in ("weights", "all"):
         info["weights"] = ", ".join(copy_weights(stage, args.weights_dir))
+    if args.part in ("anatomy", "all"):
+        info["anatomy"] = ", ".join(copy_anatomy(stage, args.txrv_dir))
     write_manifest(stage, args.part, info)
     suffix = {"code": "-code", "images": "-images" + ("-all" if args.all_images else ""),
-              "weights": "-weights", "all": ""}[args.part]
+              "weights": "-weights", "anatomy": "-anatomy", "all": ""}[args.part]
     out = args.out or os.path.join(REPO, "outputs", f"evidencekd-kaggle{suffix}.zip")
     zip_stage(stage, out)
     if not args.keep_stage:

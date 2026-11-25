@@ -190,6 +190,74 @@ def gate_weight(
     return SampleGate(weight, teacher_correct, mass, confidence, True, "pass")
 
 
+# ---------------------------------------------------------------------------
+# Calibration of c_n (spec §4.4: "c_n là độ tin cậy đã hiệu chỉnh")
+# ---------------------------------------------------------------------------
+_CLIP = 1e-6
+
+
+def scaled_confidence(logp: float, temperature: float) -> float:
+    """:math:`c = \\min(1, \\exp(\\log p / T))`; 0 for a non-finite log-prob.
+
+    >>> round(scaled_confidence(-0.5, 1.0), 4)
+    0.6065
+    >>> scaled_confidence(float("-inf"), 1.0)
+    0.0
+    """
+    if not math.isfinite(logp):
+        return 0.0
+    return min(1.0, math.exp(logp / temperature))
+
+
+def expected_calibration_error(conf: Sequence[float], correct: Sequence[bool], *, bins: int = 10) -> float:
+    """Equal-width ECE: :math:`\\sum_b \\frac{|B_b|}{n}\\,|\\mathrm{acc}(B_b)-\\mathrm{conf}(B_b)|`.
+
+    >>> expected_calibration_error([1.0, 1.0], [True, True])
+    0.0
+    >>> expected_calibration_error([0.9, 0.9], [False, False])
+    0.9
+    """
+    if len(conf) != len(correct):
+        raise KDRError("conf and correct must have equal length")
+    n = len(conf)
+    if n == 0:
+        return 0.0
+    acc = [0.0] * bins; cs = [0.0] * bins; cnt = [0] * bins
+    for c, y in zip(conf, correct):
+        b = min(int(c * bins), bins - 1)
+        acc[b] += float(y); cs[b] += c; cnt[b] += 1
+    return sum(abs(acc[b] - cs[b]) for b in range(bins) if cnt[b]) / n
+
+
+def fit_temperature(logps: Sequence[float], correct: Sequence[bool], *,
+                    grid: Sequence[float] | None = None) -> float:
+    """Temperature :math:`T` minimising the Bernoulli NLL of ``correct`` under
+    :math:`c=\\exp(\\log p/T)` — temperature scaling of the teacher's answer
+    probability against whether its answer was right.
+
+    A log-spaced grid over [0.05, 50] rather than an optimiser: the objective
+    is one-dimensional, cheap, and the grid makes the result reproducible.
+    Non-finite log-probs are skipped. With no usable sample, ``1.0``.
+
+    >>> fit_temperature([-0.1] * 9 + [-3.0], [True] * 9 + [False]) > 0
+    True
+    """
+    pairs = [(lp, bool(y)) for lp, y in zip(logps, correct) if math.isfinite(lp)]
+    if not pairs:
+        return 1.0
+    if grid is None:
+        grid = [0.05 * (1000.0 ** (i / 200)) for i in range(201)]   # 0.05 .. 50
+
+    def nll(t: float) -> float:
+        s = 0.0
+        for lp, y in pairs:
+            c = min(max(math.exp(lp / t), _CLIP), 1.0 - _CLIP)
+            s -= math.log(c) if y else math.log(1.0 - c)
+        return s / len(pairs)
+
+    return min(grid, key=nll)
+
+
 def kl_divergence(p: Sequence[float], q: Sequence[float]) -> float:
     """:math:`D_{KL}(p \\Vert q)` in nats, with ``p`` the teacher target.
 

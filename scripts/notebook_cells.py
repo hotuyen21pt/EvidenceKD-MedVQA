@@ -475,6 +475,10 @@ NEEDS.update({
     "src/evidencekd/teacher/kd_c_targets.py": ["def generate_shard"],
     "src/evidencekd/models/generator_s.py": ["def train"],
     "src/evidencekd/models/verifier.py": ["def train"],
+    # the anatomy / calibrated-gate fixes: an older code zip lacks these
+    "src/evidencekd/data/anatomy.py": ["def load_anatomy_sources", "cache_dir=weights_dir"],
+    "src/evidencekd/data/build_regions.py": ["--require-anatomy", "--anatomy-weights-dir"],
+    "src/evidencekd/kd/kd_r.py": ["def fit_temperature", "def expected_calibration_error"],
 })
 '''
 
@@ -532,10 +536,68 @@ if not ADAPTER:
         ADAPTER = next((os.path.dirname(p) for p in glob.glob(os.path.join(up, "**/adapter_config.json"), recursive=True)
                         if "checkpoint-" not in p), "")
 GEN_S_MODEL = GEN_S_MODEL or _find_dir(["spiece.model"], prefer="t5")
+if not GEN_S_MODEL:
+    up = unpack("spiece.model")   # evidencekd-flan-t5-base.zip when Kaggle did not extract it
+    if up:
+        GEN_S_MODEL = next(iter(sorted(find_inputs("spiece.model", root=up), key=lambda h: h.count("/"))), "")
+
+
 print("MEDGEMMA   ", f"{MEDGEMMA}  (model_type={model_type_of(MEDGEMMA)!r})" if MEDGEMMA
       else "(none attached with a vision tower -> teacher / KD / generator L skipped)")
 print("ADAPTER    ", ADAPTER or "(none -> teacher skipped)")
 print("GEN_S_MODEL", GEN_S_MODEL or "(none -> generator S skipped; template generator only)")
+'''
+
+FULL_ANATOMY = r'''
+# --- anatomy segmenter (torchxrayvision + PSPNet weights), checked HERE so a
+# missing input stops the session before stage 0 spends hours, not after.
+TXRV_WEIGHTS_FILE = "pspnet_chestxray_best_model_4.pth"
+TXRV_DIR = "/kaggle/working/txrv_weights"
+
+def _txrv_importable():
+    return subprocess.run([sys.executable, "-c", "import torchxrayvision"], capture_output=True).returncode == 0
+
+def _txrv_files(pattern):
+    hits = sorted(glob.glob(f"/kaggle/input/**/{pattern}", recursive=True))
+    if not hits:
+        up = unpack("txrv/")   # evidencekd-kaggle-anatomy.zip when Kaggle did not extract it
+        if up:
+            hits = sorted(glob.glob(os.path.join(up, "**", pattern), recursive=True))
+    return hits
+
+def ensure_txrv():
+    """torchxrayvision installed (build_regions runs in a subprocess, so test it
+    there) + PSPNet weights in TXRV_DIR. Returns the weights dir, or ""."""
+    if not _txrv_importable():
+        whl = _txrv_files("torchxrayvision-*.whl")
+        if whl:
+            # --no-deps: torch, torchvision, scikit-image, pandas, imageio... are in the Kaggle image
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", whl[-1]], check=False)
+        elif not OFFLINE:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "torchxrayvision==1.5.7"], check=False)
+        if not _txrv_importable():
+            r = subprocess.run([sys.executable, "-c", "import torchxrayvision"], capture_output=True, text=True)
+            print("torchxrayvision import failed:\n", r.stderr[-1500:])
+            return ""
+    w = _txrv_files(TXRV_WEIGHTS_FILE)
+    if w:
+        os.makedirs(TXRV_DIR, exist_ok=True)
+        if not os.path.isfile(os.path.join(TXRV_DIR, TXRV_WEIGHTS_FILE)):
+            shutil.copy2(w[0], TXRV_DIR)
+        return TXRV_DIR
+    if not OFFLINE:
+        return os.path.expanduser("~/.torchxrayvision")   # PSPNet downloads its weights itself
+    print(f"{TXRV_WEIGHTS_FILE} not attached and no internet")
+    return ""
+
+TXRV_WEIGHTS_DIR = ensure_txrv()
+
+print("ANATOMY    ", TXRV_WEIGHTS_DIR or "(none -> torchxrayvision / PSPNet weights missing)")
+if not TXRV_WEIGHTS_DIR and REQUIRE_ANATOMY:
+    tree()
+    raise SystemExit("Thiếu giải phẫu: Add Input dataset `evidencekd-kaggle-anatomy` (wheel torchxrayvision + "
+                     "pspnet_chestxray_best_model_4.pth) hoặc bật Internet. Spec chạy QA+Full trên phân đoạn "
+                     "phổi/tim thật; muốn chạy fallback cả ảnh thì đặt REQUIRE_ANATOMY = False.")
 '''
 
 FULL_CONFIG = r'''
@@ -609,13 +671,30 @@ for split in ("val", "test"):
 '''
 
 FULL_DERIVED = r'''
-try:
-    import torchxrayvision  # noqa: F401
-    anat_flag = []
-except Exception:
+# --- anatomy: spec §3 "phân vùng phổi/tim có sẵn, đóng băng" -------------------
+# TXRV_WEIGHTS_DIR was resolved (and torchxrayvision installed) in the setup cell.
+def anatomy_segmented():
+    p = os.path.join(DERIVED, "anatomy.json")
+    if not os.path.isfile(p):
+        return 0
+    return sum(1 for v in json.load(open(p, encoding="utf-8")).values() if v.get("source") == "txrv")
+
+seg_before = anatomy_segmented()
+if TXRV_WEIGHTS_DIR:
+    anat_flag = ["--anatomy-weights-dir", TXRV_WEIGHTS_DIR] + (["--require-anatomy"] if REQUIRE_ANATOMY else [])
+else:
     anat_flag = ["--no-anatomy"]
-    print("torchxrayvision not available -> fallback anatomy (no zone/extent facts)")
+    print("REQUIRE_ANATOMY=False -> fallback anatomy (A_thorax = cả ảnh; không có zone/extent)")
 sh("evidencekd.data.build_regions", "--config", CFG["decision"], *anat_flag)
+seg_after = anatomy_segmented()
+print(f"anatomy: {seg_after} ảnh phân đoạn thật (trước bước này: {seg_before})")
+# Labels (side) and facts depend on anatomy. A checkpoint trained on whole-image
+# fallback anatomy no longer matches the derived data -> retrain from stage 1.
+ANATOMY_UPGRADED = seg_before == 0 and seg_after > 0
+if ANATOMY_UPGRADED and os.path.isfile(os.path.join(OUT, "decision", "decision_stage1.pt")) and not RETRAIN_DECISION:
+    RETRAIN_DECISION = True
+    print("giải phẫu vừa chuyển từ fallback sang phân đoạn thật -> RETRAIN_DECISION = True "
+          "(checkpoint cũ học trên nhãn bên/fact cũ)")
 # self-test of the whole inference chain with the answer key: must be ~perfect
 sh("evidencekd.inference.oracle_decisions", "--config", CFG["decision"], "--split", "val")
 sh("evidencekd.inference.pipeline", "--config", CFG["decision"], "--split", "val", "--generator", "template",
@@ -681,26 +760,64 @@ else:
                          "Doc traceback ngay o tren -- dung chay tiep.")
 
     run_shards("evidencekd.teacher.kd_r_targets", "KD-R")
-    sh("evidencekd.teacher.kd_r_targets", "--config", CFG["teacher"], "--gate", check=False)
-    sh("evidencekd.teacher.kd_r_targets", "--config", CFG["teacher"], "--sensitivity", check=False)
+    # the gate (calibrated c_n) and the sensitivity check run at the start of
+    # stage 2, so a KD-R cache restored from an earlier session goes through them too
     run_shards("evidencekd.teacher.kd_c_targets", "KD-C")
 '''
 
 FULL_STAGE2 = r'''
 FINAL_DEC = S1
-if glob.glob(os.path.join(CACHE, "kd_r", "*.jsonl")):
-    S2 = os.path.join(DEC_DIR, "decision_stage2.pt")
-    if not os.path.isfile(S2) or RETRAIN_DECISION:
-        sh("evidencekd.models.decision_branch", "train", "--config", CFG["decision"], "--stage", "2", "--output-dir", DEC_DIR,
+NOKD_DEC = ""          # the "Không KD" control of Table E, same stage-2 schedule
+KD_R_USED = False
+DEC_DIR_NOKD = os.path.join(OUT, "decision_nokd")
+
+# Stage 2 with lambda_kd_r = 0: pointer + faithfulness exactly as in the proposed
+# run, only the KD-R term removed -- the comparison Table E needs.
+_c = load_config(CFG["decision"]); _c["loss"]["lambda_kd_r"] = 0.0
+CFG["decision_nokd"] = os.path.join(WORK, "configs", "kaggle_decision_nokd.yaml"); dump_config(_c, CFG["decision_nokd"])
+
+def stage2(cfg_path, out_dir, suffix):
+    ck = os.path.join(out_dir, "decision_stage2.pt")
+    os.makedirs(out_dir, exist_ok=True)
+    v1 = os.path.join(DEC_DIR, "vocab.json")
+    if out_dir != DEC_DIR and os.path.isfile(v1):
+        # --init S1 loads with strict=False: a vocab rebuilt here would mis-index S1's
+        # question embeddings silently. Same vocab as stage 1, always.
+        shutil.copy2(v1, os.path.join(out_dir, "vocab.json"))
+    if not os.path.isfile(ck) or RETRAIN_DECISION:
+        sh("evidencekd.models.decision_branch", "train", "--config", cfg_path, "--stage", "2", "--output-dir", out_dir,
            "--init", S1, "--resume", "auto", *(["--limit", str(SMOKE)] if SMOKE else []))
     for split in ("val", "test"):
-        sh("evidencekd.models.decision_branch", "predict", "--config", CFG["decision"], "--checkpoint", S2, "--split", split,
-           "--out", os.path.join(OUT, f"decision_{split}.jsonl"))
-    sh("evidencekd.inference.pipeline", "--config", CFG["decision"], "--tune")
-    FINAL_DEC = S2
+        sh("evidencekd.models.decision_branch", "predict", "--config", cfg_path, "--checkpoint", ck, "--split", split,
+           "--out", os.path.join(OUT, f"decision_{split}{suffix}.jsonl"))
+    sh("evidencekd.inference.pipeline", "--config", CFG["decision"], "--tune",
+       "--decision", os.path.join(OUT, f"decision_val{suffix}.jsonl"),
+       "--thresholds", os.path.join(REPORTS, f"thresholds{suffix}.json"))
+    return ck
+
+if glob.glob(os.path.join(CACHE, "kd_r", "*.jsonl")):
+    # spec §4.4: w_n = 1[teacher đúng]·1[m_n ≥ δ]·c_n with c_n CALIBRATED. Without
+    # --temperature the gate fits T on the cache; T and ECE before/after -> kd_r_gate.json
+    sh("evidencekd.teacher.kd_r_targets", "--config", CFG["teacher"], "--gate")
+    print(open(os.path.join(REPORTS, "kd_r_gate.json")).read())
+    # spec §8 "Trước KD-R": the teacher must react to masking the target region and
+    # put mass off-target; if not, KD-R leaves the method (no detector-ensemble teacher here)
+    sens_rc = sh("evidencekd.teacher.kd_r_targets", "--config", CFG["teacher"], "--sensitivity", check=False)
+    KD_R_USED = sens_rc == 0 or not KD_R_REQUIRE_SENSITIVE
+    if sens_rc != 0:
+        print("!! teacher KHÔNG nhạy với che vùng (spec §8) -> "
+              + ("bỏ KD-R: giai đoạn 2 chạy không có KD-R; C1 chỉ còn KD-C" if not KD_R_USED
+                 else "KD_R_REQUIRE_SENSITIVE=False: vẫn dùng KD-R, phải ghi rõ khi báo cáo"))
+    if KD_R_USED:
+        FINAL_DEC = stage2(CFG["decision"], DEC_DIR, "")
+        if RUN_NO_KD_CONTROL:
+            NOKD_DEC = stage2(CFG["decision_nokd"], DEC_DIR_NOKD, "_nokd")
+    else:
+        FINAL_DEC = stage2(CFG["decision_nokd"], DEC_DIR_NOKD, "")
 else:
     print("no KD-R cache -> stage 2 skipped; the stage-1 decision branch is evaluated")
-print("decision checkpoint for evaluation:", FINAL_DEC)
+print("decision checkpoint for evaluation:", FINAL_DEC, "| KD-R used:", KD_R_USED,
+      "| Không-KD control:", NOKD_DEC or "(none)")
 '''
 
 FULL_STAGE3 = r'''
@@ -753,6 +870,14 @@ for split in ("val", "test"):
            *(["--verifier", VERIFIER] if VERIFIER else []))
         sh("evidencekd.eval.tables_spec", "--config", CFG["decision"], "--pipeline", os.path.join(OUT, f"pipeline_{split}_{gen}.jsonl"), "--split", split)
         preds.setdefault(split, []).append(os.path.join(REPORTS, f"preds_{split}_{gen}.jsonl"))
+    if NOKD_DEC:
+        # Table E "Không KD": same template generator / verifier, its own decisions and thresholds
+        sh("evidencekd.inference.pipeline", "--config", CFG["decision"], "--split", split, "--generator", "template",
+           "--decision", os.path.join(OUT, f"decision_{split}_nokd.jsonl"),
+           "--thresholds", os.path.join(REPORTS, "thresholds_nokd.json"), "--tag", "nokd",
+           *(["--verifier", VERIFIER] if VERIFIER else []))
+        sh("evidencekd.eval.tables_spec", "--config", CFG["decision"], "--pipeline", os.path.join(OUT, f"pipeline_{split}_nokd.jsonl"), "--split", split)
+        preds[split].append(os.path.join(REPORTS, f"preds_{split}_nokd.jsonl"))
     # B7 (ablation noi bo) va hai baseline MedGemma, deu tren split nay
     for tag in ("b7", "pretrained", "b4"):
         p = os.path.join(REPORTS, f"preds_{split}_{tag}.jsonl")
@@ -771,8 +896,9 @@ for sub in ("reports", "derived", "cache"):
         shutil.copytree(f"/kaggle/working/{sub}", os.path.join(stage, sub))
 os.makedirs(os.path.join(stage, "outputs"), exist_ok=True)
 keep = ["detector/detector.pt", "decision/decision_stage1.pt", "decision/decision_stage2.pt", "decision/vocab.json",
+        "decision_nokd/decision_stage2.pt", "decision_nokd/vocab.json",
         "verifier/verifier.pt", "generator_s/final", "detections_val.json", "detections_test.json",
-        "decision_val.jsonl", "decision_test.jsonl"] + [os.path.basename(p) for p in glob.glob(os.path.join(OUT, "pipeline_*.jsonl"))]
+        "decision_val.jsonl", "decision_test.jsonl", "decision_val_nokd.jsonl", "decision_test_nokd.jsonl"] + [os.path.basename(p) for p in glob.glob(os.path.join(OUT, "pipeline_*.jsonl"))]
 for k in keep:
     p = os.path.join(OUT, k)
     if os.path.isdir(p):

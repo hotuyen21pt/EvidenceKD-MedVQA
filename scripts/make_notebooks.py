@@ -109,18 +109,32 @@ pipeline suy luận → **Bảng A–C, F** của spec và **Bảng 4–6** củ
 Mỗi giai đoạn tự bỏ qua khi output đã có (resume), nên chạy nhiều phiên:
 Save Version → Save & Run All, rồi phiên sau Add Input `evidencekd-full.zip`.
 
-| # | Input | Bắt buộc |
-|---|---|---|
-| 1 | `evidencekd-kaggle-code.zip` | có |
-| 2 | ảnh VinDr: `vpa-repo` hoặc `evidencekd-kaggle-images(-all).zip` | có |
-| 3 | `evidencekd-kaggle-weights.zip` (COCO Faster R-CNN) | nên |
-| 4 | Kaggle Models → MedGemma 1.5 4B-it (Transformers) | cho teacher / KD |
-| 5 | adapter VinDr `medgemma-lora.zip` (output notebook train của VinDR-CXR-VQA) | cho teacher / KD |
-| 6 | flan-t5-base (upload thư mục HF làm Dataset) | cho generator S |
-| 7 | `evidencekd-full.zip` của phiên trước | để resume |
+| # | Dataset Kaggle (tên nên đặt) ← file upload | Notebook nhận ra bằng | Bắt buộc |
+|---|---|---|---|
+| 1 | `evidencekd-kaggle-code` ← `evidencekd-kaggle-code.zip` | `src/evidencekd` | có |
+| 2 | `evidencekd-kaggle-images` ← `evidencekd-kaggle-images.zip` (hoặc `vpa-repo`) | `dataset/train_data/train` | có |
+| 3 | `evidencekd-kaggle-weights` ← `evidencekd-kaggle-weights.zip` | `fasterrcnn_resnet50_fpn_coco*.pth` | nên |
+| 4 | `evidencekd-kaggle-anatomy` ← `evidencekd-kaggle-anatomy.zip` | `txrv/*.whl` + `pspnet_chestxray_best_model_4.pth` | có (`REQUIRE_ANATOMY`) |
+| 5 | MedGemma 1.5 4B-it: Kaggle Models (Transformers) hoặc dataset `evidencekd-medgemma-1-5-4b-it` | `config.json` có `vision_config` + `*.safetensors` | cho teacher / KD / B4 |
+| 6 | `evidencekd-medgemma-adapter` ← `evidencekd-kaggle-adapter.zip` | `adapter_config.json` | cho teacher / KD / B4 |
+| 7 | `evidencekd-flan-t5-base` ← `evidencekd-flan-t5-base.zip` | `spiece.model` | cho generator S |
+| 8 | output `evidencekd-full.zip` của phiên trước | `evidencekd_full/` | để resume |
+
+Tên dataset chỉ để dễ nhận; notebook tìm theo cột giữa, nên Kaggle mount ở
+`/kaggle/input/<slug>/` hay `/kaggle/input/datasets/<owner>/<slug>/` đều được,
+zip chưa giải nén cũng được (notebook tự giải nén vào `/kaggle/working/unpacked`).
 
 GPU T4 x2 hoặc P100; Internet có thể tắt. Ước lượng: giai đoạn 0 ≈ 1 phiên;
 giai đoạn 1 ≈ 2–3 h; teacher KD ≈ 2–3 phiên (có ngân sách thời gian, tự dừng và resume).
+
+**Đúng theo spec, notebook tự giữ ba điều:**
+giải phẫu phổi/tim phải là phân đoạn thật (QA+Full là cấu hình chính) — thiếu
+torchxrayvision thì dừng thay vì âm thầm dùng cả ảnh (`REQUIRE_ANATOMY`);
+`c_n` của cổng KD-R là độ tin cậy **đã hiệu chỉnh** (T fit trên cache, ghi vào
+`kd_r_gate.json`); teacher không nhạy với che vùng thì KD-R bị bỏ (spec §8,
+`KD_R_REQUIRE_SENSITIVE`). Và luôn train thêm đối chứng **Không KD** cùng lịch
+giai đoạn 2 (`RUN_NO_KD_CONTROL`) — dòng đầu Bảng E, không có nó thì không nói
+được KD-R có tác dụng.
 """
 
 SETUP_FULL = """
@@ -143,6 +157,9 @@ RUN_BASELINES = True     # chạy MedGemma pretrained + B4 trên CHÍNH split n�
                          # bảng 4-6 so sánh được cùng chế độ (spec §"Sau giai đoạn 1")
 BASELINE_SPLITS = ("test", "val")   # test (300) trước; val (659) để đặt cạnh số paper
 BASELINE_BATCH = 4
+REQUIRE_ANATOMY = True         # spec: QA+Full dùng phân đoạn phổi/tim thật; False = cho phép fallback cả ảnh
+KD_R_REQUIRE_SENSITIVE = True  # spec §8 "Trước KD-R": teacher không nhạy với che vùng -> bỏ KD-R
+RUN_NO_KD_CONTROL = True       # Bảng E dòng "Không KD": giai đoạn 2 cùng lịch, lambda_kd_r = 0
 OFFLINE = None
 EPOCHS = None
 """ + nc.FINDERS + nc.CODE_CHECK + nc.FULL_NEEDS + nc.RESOLVE
@@ -156,6 +173,7 @@ def build_full() -> dict:
         nc.code(nc.OFFLINE),
         nc.code(nc.INSTALL),
         nc.code(nc.FULL_MODELS),
+        nc.code(nc.FULL_ANATOMY),
         nc.md("## 1. Config cho mọi giai đoạn + khôi phục output phiên trước"),
         nc.code(nc.FULL_CONFIG),
         nc.md("## 2. Giai đoạn 0 — detector (train nếu chưa có) + B7 Bảng 4–6"),
@@ -166,7 +184,8 @@ def build_full() -> dict:
         nc.code(nc.FULL_STAGE1),
         nc.md("## 5. Teacher MedGemma — KD-R (che vùng) và KD-C (rationale), có ngân sách thời gian"),
         nc.code(nc.FULL_TEACHER),
-        nc.md("## 6. Giai đoạn 2 — KD-R + faithfulness (khi có cache KD-R)"),
+        nc.md("## 6. Giai đoạn 2 — cổng KD-R (c_n hiệu chỉnh) → kiểm tra độ nhạy teacher → KD-R + faithfulness, "
+              "và đối chứng Không KD cùng lịch"),
         nc.code(nc.FULL_STAGE2),
         nc.md("## 7. Giai đoạn 3 — verifier học (khi có KD-C) và generator S (khi có flan-T5)"),
         nc.code(nc.FULL_STAGE3),

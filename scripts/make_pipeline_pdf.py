@@ -22,6 +22,11 @@ Layout is HTML printed by headless Chrome or Edge, which is what gives real
 page breaks, Vietnamese typography and inline SVG without a LaTeX toolchain.
 
     python scripts/make_pipeline_pdf.py
+    python scripts/make_pipeline_pdf.py --no-xray   # -> docs/PIPELINE_VISUAL_noxray.pdf
+
+``--no-xray`` replaces every embedded X-ray with a blank frame of the same
+size; the boxes, masks and tags are still drawn at true scale, so the geometry
+the document argues from is unchanged — only the radiograph itself is gone.
 """
 
 from __future__ import annotations
@@ -45,6 +50,8 @@ SID = "06b2ff94bd0270f543deb7074c2a006a_1"
 #: Where the 224 px PNGs live, relative to the repo.
 IMAGES = os.path.normpath(os.path.join(REPO, "..", "VinDR-CXR-VQA", "dataset",
                                        "train_data", "train"))
+#: False under ``--no-xray``: figures draw boxes on a blank frame, no radiograph.
+EMBED_XRAY = True
 
 BROWSERS = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -74,6 +81,9 @@ ILLUSTRATIVE = {
     "faith_logit_full": 2.6,
     "faith_logit_drop": {"R01": 0.90, "R02": 2.50, "R03": 2.55, "R04": 2.20},
     "pneumothorax_score": 0.02,
+    # T of the calibrated teacher confidence c = exp(log p / T), as `--gate`
+    # fits it on the KD-R cache (T < 1: an over-confident teacher is pulled down)
+    "conf_temperature": 0.6,
 }
 
 
@@ -147,7 +157,15 @@ def collect() -> dict:
     if sample is None:
         raise SystemExit(f"[pdf] {SID} not found in data/processed")
 
-    anat = fallback_anatomy(rec.width, rec.height)
+    # The real segmentation when derived/anatomy.json has one for this image
+    # (torchxrayvision PSPNet, written by build_regions); the whole-image
+    # fallback otherwise. The document says which one it is showing.
+    from evidencekd.data.anatomy import load_anatomy, load_anatomy_sources
+    apath = os.path.join(REPO, "derived", "anatomy.json")
+    anat_source = load_anatomy_sources(apath).get(image_id, "fallback")
+    anat = load_anatomy(apath).get(image_id) if anat_source != "fallback" else None
+    if anat is None:
+        anat, anat_source = fallback_anatomy(rec.width, rec.height), "fallback"
     regions = regions_from_annotation(rec, anatomy=anat)
     targets = target_region_ids(regions, sample.gt_box)
     labels = labels_for(sample, rec, regions, anatomy=anat)
@@ -171,7 +189,7 @@ def collect() -> dict:
     return {
         "sample": sample, "split": split, "rec": rec, "regions": regions,
         "finding_regions": finding_regions, "targets": targets, "labels": labels,
-        "facts": facts, "fact_text": fact_value_text, "anat": anat,
+        "facts": facts, "fact_text": fact_value_text, "anat": anat, "anat_source": anat_source,
         "answer": answer, "r01": r01,
         "iou_r01": iou(r01.box, gt), "inter_w": ix, "inter_h": iy, "inter": ix * iy,
         "gt_area": gt.area, "r01_area": r01.box.area,
@@ -199,9 +217,17 @@ def xray(image_id, ow, oh, boxes, size=232, caption=None, legend=True, title=Non
     independently — exactly what VQASample.fx / .fy do.
     """
     sx, sy = size / ow, size / oh
-    p = [f'<svg class="xr" viewBox="0 0 {size + 2} {size + 2}" width="{size + 2}" height="{size + 2}">',
-         f'<image x="1" y="1" width="{size}" height="{size}" '
-         f'href="data:image/png;base64,{img64(image_id)}"/>']
+    p = [f'<svg class="xr" viewBox="0 0 {size + 2} {size + 2}" width="{size + 2}" height="{size + 2}">']
+    if EMBED_XRAY:
+        p.append(f'<image x="1" y="1" width="{size}" height="{size}" '
+                 f'href="data:image/png;base64,{img64(image_id)}"/>')
+    else:
+        mid = 1 + size / 2
+        p.append(f'<rect x="1" y="1" width="{size}" height="{size}" fill="#f8fafc"/>')
+        p.append(f'<line x1="{mid:.1f}" y1="1" x2="{mid:.1f}" y2="{size + 1}" stroke="#e2e8f0" '
+                 f'stroke-dasharray="3 3"/>')
+        p.append(f'<text x="{size - 3:.1f}" y="{size - 3:.1f}" font-size="6.5" fill="#94a3b8" '
+                 f'text-anchor="end">{ow} × {oh} px · không nhúng ảnh</text>')
     for b in boxes:
         x1, y1 = b["box"].x_min * sx + 1, b["box"].y_min * sy + 1
         x2, y2 = b["box"].x_max * sx + 1, b["box"].y_max * sy + 1
@@ -326,6 +352,14 @@ def ruler(d):
 
 
 # ------------------------------------------------------------------- document
+def img_note() -> str:
+    if EMBED_XRAY:
+        return ('ảnh X-quang nhúng base64 từ <span class="mono">../VinDR-CXR-VQA/dataset</span>')
+    return ('bản này <strong>không nhúng ảnh X-quang</strong> (<span class="mono">--no-xray</span>): '
+            'mỗi hình là khung trống cùng kích thước, hộp vẫn vẽ đúng toạ độ, đường đứt nét là '
+            'đường giữa ảnh')
+
+
 def build_body(d) -> str:
     rec, sample, regions = d["rec"], d["sample"], d["regions"]
     iid = rec.image_id
@@ -357,7 +391,11 @@ def build_body(d) -> str:
     r_vec = [max(0.0, logp["orig"] - logp[f"R0{i}"]) for i in (1, 2, 3, 4)] + [0.0]
     pi_t1 = softmax(r_vec, 1.0)
     pi_t2 = softmax(r_vec, 0.2)
-    conf = math.exp(logp["orig"])
+    conf_raw = math.exp(logp["orig"])
+    conf = math.exp(logp["orig"] / I["conf_temperature"])
+    anat = d["anat"]
+    real_anat = d["anat_source"] != "fallback"
+    thorax = anat.thorax
     kl = sum(p * math.log(p / q) for p, q in zip(pi_t2, pi_s))
     drops = [max(0.0, math.log(sigmoid(I["faith_logit_full"])) - math.log(sigmoid(I["faith_logit_drop"][f"R0{i}"])))
              for i in (1, 2, 3, 4)] + [0.0]
@@ -389,7 +427,7 @@ def build_body(d) -> str:
 <div class="title-block">
   <div class="kicker">EvidenceKD-MedThink v4.1 · VinDr-CXR-VQA</div>
   <h1>Luồng pipeline, một câu hỏi xuyên suốt</h1>
-  <p class="sub">Từ hộp của ba bác sĩ đến chuỗi nộp cho scorer — mỗi bước kèm ảnh thật,
+  <p class="sub">Từ hộp của ba bác sĩ đến chuỗi nộp cho scorer — mỗi bước kèm {"ảnh thật" if EMBED_XRAY else "hộp vẽ đúng toạ độ"},
   số thật, và tên module chạy ra nó.</p>
   <table class="meta">
     <tr><td>Bản ghi</td><td class="mono">{e(SID)}</td></tr>
@@ -397,7 +435,7 @@ def build_body(d) -> str:
         <span class="mono">type = {e(sample.type)}</span></td></tr>
     <tr><td>Tập</td><td class="mono">{e(d["split"])} &nbsp;·&nbsp; ảnh {vn(rec.width)} × {vn(rec.height)} px
         → PNG 224 × 224</td></tr>
-    <tr><td>Dựng bằng</td><td class="mono">python scripts/make_pipeline_pdf.py</td></tr>
+    <tr><td>Dựng bằng</td><td class="mono">python scripts/make_pipeline_pdf.py{"" if EMBED_XRAY else " --no-xray"}</td></tr>
   </table>
 </div>
 
@@ -453,13 +491,19 @@ hộp), lấy trung bình toạ độ, rồi <span class="mono">regions_from_ann
       <tr><th>Vùng</th><th>Lớp</th><th class="num">bác sĩ</th><th>Hộp pixel gốc</th><th>Hộp 224 px</th></tr>
       {fused_rows}
       <tr><td class="mono">A_thorax</td><td>giải phẫu</td><td class="num">—</td>
-          <td class="mono num">(0, 0, {vn(rec.width)}, {vn(rec.height)})</td>
-          <td class="mono num">(0, 0, 224, 224)</td></tr>
+          <td class="mono num">({vn(thorax.x_min, 1)}, {vn(thorax.y_min, 1)}, {vn(thorax.x_max, 1)}, {vn(thorax.y_max, 1)})</td>
+          <td class="mono num">({vn(thorax.x_min * rec.fx, 1)}, {vn(thorax.y_min * rec.fy, 1)}, {vn(thorax.x_max * rec.fx, 1)}, {vn(thorax.y_max * rec.fy, 1)})</td></tr>
     </table>
     <p class="note"><span class="mono">fx = 224/{vn(rec.width)} = {vn(rec.fx, 4)}</span> ·
     <span class="mono">fy = 224/{vn(rec.height)} = {vn(rec.fy, 4)}</span> — ảnh gốc không vuông nên
-    hai trục co khác nhau. <span class="mono">A_thorax</span> là giải phẫu fallback (cả ảnh) vì
-    torchxrayvision không có mặt; có nó thì sẽ là hộp phổi và hộp tim.</p>
+    hai trục co khác nhau. {"<span class='mono'>A_thorax</span> là hộp bao phổi trái + phổi phải + tim "
+    "do PSPNet của torchxrayvision (đóng băng) phân đoạn, đọc từ <span class='mono'>derived/anatomy.json</span>."
+    if real_anat else
+    "<strong>Bản dựng này dùng giải phẫu fallback</strong> (A_thorax = cả ảnh) vì máy dựng PDF chưa có "
+    "<span class='mono'>derived/anatomy.json</span> phân đoạn thật. Pipeline trên Kaggle thì <em>bắt buộc</em> "
+    "phân đoạn: <span class='mono'>build_regions --require-anatomy</span> chạy PSPNet của torchxrayvision "
+    "(wheel + trọng số trong <span class='mono'>evidencekd-kaggle-anatomy.zip</span>), A_thorax là hộp bao "
+    "phổi + tim, và có thêm A_heart, A_lung_left, A_lung_right."}</p>
   </div>
 </div>
 
@@ -509,8 +553,10 @@ verifier chấm đúng theo đó.</p>
 <tr><th>Fact</th><th>Thuộc tính</th><th>Giá trị</th><th>Vùng dẫn chứng</th></tr>
 {facts_rows}
 </table>
-<p class="note">Không có <span class="mono">zone</span> / <span class="mono">extent</span> vì giải
-phẫu fallback không có hộp phổi; không có <span class="mono">ctr</span> vì không biết tư thế chụp —
+<p class="note">{"" if real_anat else
+"Không có <span class='mono'>zone</span> / <span class='mono'>extent</span> vì bản dựng này dùng giải "
+"phẫu fallback, không có hộp phổi (trên Kaggle, với phân đoạn thật, hai fact này có mặt); "}không có
+<span class="mono">ctr</span> vì không biết tư thế chụp —
 tính CTR mà không biết AP hay PA là bịa. <span class="mono">F13 absence</span> xuất hiện vì điểm
 toàn ảnh của Pneumothorax ({vn(I["pneumothorax_score"], 2)}) dưới ngưỡng vắng mặt 0,3.</p>
 
@@ -578,7 +624,9 @@ hình chữ nhật đen trên PNG 224 px, <em>trước</em> processor, để nó
     <div class="pane-h">τ_T = 0,2 — cùng dữ liệu, chỉ đổi nhiệt độ</div>
     {bars(pi_t2, rids, colors=[PAL["fused"]] + [PAL["accent"]] * 3 + [PAL["mute"]],
           rule=0.5, rule_label="δ = 0,5", fmt=lambda v: vn(v, 3))}
-    <pre class="code">m = {vn(pi_t2[0], 3)} ≥ 0,5 ✓   teacher đúng ✓   c = exp({vn(logp["orig"], 2)}) = {vn(conf, 3)}
+    <pre class="code">m = {vn(pi_t2[0], 3)} ≥ 0,5 ✓   teacher đúng ✓
+c = exp(log p / T) = exp({vn(logp["orig"], 2)} / {vn(I["conf_temperature"], 1)}) = {vn(conf, 3)}
+    (thô, T = 1: {vn(conf_raw, 3)})
 → w = 1·1·c = {vn(conf, 3)}
    KL(π^T ‖ π^S) = {vn(kl, 3)}
    L_KD-R = w·KL / (w + ε) = {vn(kl, 3)}</pre>
@@ -588,6 +636,14 @@ hình chữ nhật đen trên PNG 224 px, <em>trước</em> processor, để nó
 nhau <em>duy nhất</em> ở τ_T. Một bên loại mẫu khỏi loss, một bên giữ với trọng số {vn(conf, 3)}.
 Hai siêu tham số này quyết định mẫu nào qua cổng, nên một con số KD-R không kèm chúng là không diễn
 giải được.</div>
+<div class="why"><strong>c_n là độ tin cậy đã hiệu chỉnh, không phải xác suất thô.</strong>
+<span class="mono">kd_r_targets --gate</span> fit nhiệt độ T bằng cách cực tiểu NLL Bernoulli của
+"teacher trả lời đúng" theo <span class="mono">c = exp(log p / T)</span> trên chính cache KD-R, rồi ghi T,
+ECE trước/sau và tỉ lệ giữ vào <span class="mono">reports/kd_r_gate.json</span>. Cache là ảnh
+<em>train</em> mà teacher đã được tinh chỉnh trên đó, nên T sửa thang tin cậy trên đúng dữ liệu cổng áp
+vào, không phải ước lượng trên tập giữ lại. Ngay sau cổng, <span class="mono">--sensitivity</span> kiểm
+tra điểm dừng "Trước KD-R" của spec §8: teacher không nhạy với che vùng mục tiêu thì KD-R bị bỏ.
+T = {vn(I["conf_temperature"], 1)} ở trên là <span class="mark">MINH HOẠ</span>.</div>
 
 <h2>9. Bước 7 — faithfulness: che <em>token</em> thay vì che pixel</h2>
 <p>KD-R hỏi teacher. Số hạng faithfulness hỏi <em>chính student</em>: bỏ token của từng vùng trong
@@ -672,16 +728,26 @@ hoàn hảo thì <strong>cầu nối hỏng</strong>, chứ không phải model.
 <pre class="code">python -m evidencekd.models.detector train \\
    --config configs/detector.yaml --resume auto
 python -m evidencekd.data.build_regions \\
-   --config configs/detector.yaml
+   --config configs/decision.yaml --require-anatomy \\
+   --anatomy-weights-dir weights/txrv
 python -m evidencekd.models.decision_branch train \\
    --config configs/decision.yaml --stage 1
 python -m evidencekd.teacher.kd_r_targets \\
    --config configs/teacher.yaml --shard 0 --n-shards 30
 python -m evidencekd.teacher.kd_r_targets \\
-   --config configs/teacher.yaml --gate
+   --config configs/teacher.yaml --gate      # fit T
+python -m evidencekd.teacher.kd_r_targets \\
+   --config configs/teacher.yaml --sensitivity
 python -m evidencekd.models.decision_branch train \\
    --config configs/decision.yaml --stage 2 \\
    --init decision_stage1.pt
+# đối chứng Không KD: cùng lệnh, config chép từ
+# decision.yaml với loss.lambda_kd_r = 0 (notebook
+# tự ghi kaggle_decision_nokd.yaml)
+python -m evidencekd.models.decision_branch train \\
+   --config &lt;decision, lambda_kd_r=0&gt; --stage 2 \\
+   --init decision_stage1.pt \\
+   --output-dir outputs/decision_nokd
 python -m evidencekd.models.verifier train \\
    --config configs/decision.yaml
 python -m evidencekd.models.generator_s train \\
@@ -709,11 +775,13 @@ python -m evidencekd.eval.faithfulness \\
 <table class="tbl">
 <tr><th>Giai đoạn</th><th>Chạy gì</th><th>Input phải attach</th></tr>
 <tr><td class="mono">0</td><td>detector → detections → B7 Bảng 4–6</td><td>code zip, ảnh, trọng số COCO</td></tr>
-<tr><td class="mono">derived</td><td>vùng, giải phẫu, mẫu âm, nhãn; self-test oracle</td><td>—</td></tr>
+<tr><td class="mono">derived</td><td>vùng, giải phẫu (PSPNet torchxrayvision, bắt buộc), mẫu âm, nhãn; self-test oracle</td>
+    <td><span class="mono">evidencekd-kaggle-anatomy.zip</span> (wheel + trọng số PSPNet)</td></tr>
 <tr><td class="mono">1</td><td>decision branch → ngưỡng trên val ∖ test</td><td>—</td></tr>
 <tr class="warn"><td class="mono">teacher</td><td>KD-R + KD-C, chia shard, có ngân sách thời gian</td>
-    <td><strong>MedGemma</strong> + <span class="mono">medgemma-lora.zip</span></td></tr>
-<tr><td class="mono">2</td><td>decision branch + KD-R + faithfulness</td><td>cache KD-R</td></tr>
+    <td><strong>MedGemma</strong> 1.5-4b-it (Kaggle Model) + <span class="mono">evidencekd-kaggle-adapter.zip</span></td></tr>
+<tr><td class="mono">2</td><td>cổng KD-R (fit T) → kiểm tra độ nhạy teacher (spec §8) → decision branch + KD-R +
+    faithfulness; đối chứng Không KD cùng lịch (<span class="mono">lambda_kd_r = 0</span>)</td><td>cache KD-R</td></tr>
 <tr><td class="mono">3</td><td>verifier học (cache KD-C), generator S</td><td>flan-T5</td></tr>
 <tr><td class="mono">eval</td><td>Proposed-S → Bảng A–C/F, Bảng 4–6, can thiệp faithfulness</td><td>—</td></tr>
 </table>
@@ -724,8 +792,7 @@ python -m evidencekd.eval.faithfulness \\
 
 <p class="note">Dựng lại tài liệu này: <span class="mono">python scripts/make_pipeline_pdf.py</span>.
 Mọi số thuộc dữ liệu được tính lại từ <span class="mono">data/processed</span> và
-<span class="mono">src/evidencekd/</span> ở thời điểm chạy; ảnh X-quang nhúng base64 từ
-<span class="mono">../VinDR-CXR-VQA/dataset</span>. Chưa có lần huấn luyện nào hoàn tất — mọi khối
+<span class="mono">src/evidencekd/</span> ở thời điểm chạy; {img_note()}. Chưa có lần huấn luyện nào hoàn tất — mọi khối
 mang nhãn MINH HOẠ không phải kết quả đo.</p>
 """
 
@@ -801,10 +868,18 @@ def build_html(d) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", default=os.path.join(REPO, "docs", "PIPELINE_VISUAL.pdf"))
+    ap.add_argument("--out", default=None,
+                    help="default docs/PIPELINE_VISUAL.pdf, or docs/PIPELINE_VISUAL_noxray.pdf with --no-xray")
     ap.add_argument("--keep-html", action="store_true",
                     help="leave the intermediate .html next to the PDF")
+    ap.add_argument("--no-xray", action="store_true",
+                    help="do not embed the radiograph; draw the boxes on a blank frame")
     args = ap.parse_args()
+    global EMBED_XRAY
+    EMBED_XRAY = not args.no_xray
+    if args.out is None:
+        args.out = os.path.join(REPO, "docs", "PIPELINE_VISUAL_noxray.pdf" if args.no_xray
+                                else "PIPELINE_VISUAL.pdf")
 
     os.chdir(REPO)
     data = collect()
@@ -815,7 +890,8 @@ def main() -> None:
     html_path = os.path.splitext(args.out)[0] + ".html"
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     open(html_path, "w", encoding="utf-8").write(doc)
-    print(f"[pdf] html {len(doc) / 1024:.0f} KB (ảnh X-quang nhúng base64)")
+    print(f"[pdf] html {len(doc) / 1024:.0f} KB "
+          f"({'ảnh X-quang nhúng base64' if EMBED_XRAY else 'không nhúng ảnh X-quang'})")
 
     browser = find_browser()
     subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-pdf-header-footer",

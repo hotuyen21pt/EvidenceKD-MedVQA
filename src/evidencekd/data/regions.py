@@ -123,6 +123,19 @@ def regions_from_annotation(rec: ImageRecord, *, anatomy: Anatomy | None,
                      tuple(regs + anatomy_regions(anatomy)))
 
 
+def region_score_threshold(cfg) -> float:
+    """Score a detector box needs to become an inference region (val/test).
+
+    Separate from the detector's own ``eval.score_threshold`` (configs/detector.yaml),
+    which is B7's threshold: B7 answers with the box itself, so it needs a
+    confident one; here the box is only a *candidate* the pointer may pick, so a
+    lower threshold lets the student recover findings the detector scored low.
+    ``data.detector_score_threshold`` is the old name, still read.
+    """
+    d = cfg.data
+    return float(d.get("region_score_threshold", d.get("detector_score_threshold", 0.3)))
+
+
 def regions_from_detections(image_id: str, width: int, height: int,
                             detections: Sequence[Detection], *, anatomy: Anatomy | None,
                             max_regions: int = 8, score_threshold: float = 0.3,

@@ -731,7 +731,8 @@ AdamW $\mathrm{lr} = 2\times10^{-5}$, batch 1 × grad_accum 16 (batch hiệu d�
 | $\theta_{\text{fuse}}$ (gộp box, detector) | 0.30 | `configs/detector.yaml:data.fuse_iou` |
 | $\theta_G$ (target region) | 0.50 | `configs/decision.yaml:data.region_iou_threshold` |
 | $\theta_{\text{nms}}$ | 0.50 | `geometry.py:152`, `configs/detector.yaml` |
-| $\tau_{\text{det}}$ (score detector) | 0.30 | `configs/decision.yaml:data.detector_score_threshold` |
+| $\tau_{\text{det}}$ (score vùng đề xuất val/test) | 0.10 | `configs/decision.yaml:data.region_score_threshold` |
+| $\tau_{\text{B7}}$ (score detector cho B7) | 0.30 | `configs/detector.yaml:eval.score_threshold` |
 | $M$ (max regions) | 8 | `configs/decision.yaml:data.max_regions` |
 | $\gamma$ (ngữ cảnh ROI) | 1.5 | `configs/decision.yaml:model.expand_ratio` |
 | $\tau$ (InfoNCE) | 0.07 | `configs/decision.yaml:loss.align_tau` |

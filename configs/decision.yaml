@@ -15,7 +15,12 @@ data:
   mode: qa_full                     # qa_full | qa_only  (design §12.12: v1 trains qa_full)
   max_regions: 8                    # finding regions per image (+ up to 4 anatomy)
   region_iou_threshold: 0.5         # region answers the question when IoU >= this with gt_location_fixed
-  detector_score_threshold: 0.3     # inference regions (val/test)
+  # Inference regions (val/test) = detector boxes with score >= this. Separate from
+  # B7's threshold (configs/detector.yaml eval.score_threshold = 0.3): here a box is
+  # only a candidate the pointer chooses from, so it can be lower. Detections are
+  # saved down to model.box_score_thresh (0.05), so anything >= 0.05 works.
+  # Training regions come from the annotations and do not depend on it.
+  region_score_threshold: 0.1
   use_anatomy: true
   negatives: true                   # synthetic "No" questions (derived/negatives.jsonl), qa_full only
   negatives_ratio: 0.5              # per released QA pair

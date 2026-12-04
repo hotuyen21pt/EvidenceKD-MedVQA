@@ -221,3 +221,11 @@ class TestNotebooks:
         for i, cell in enumerate(nb["cells"]):
             if cell["cell_type"] == "code":
                 compile("".join(cell["source"]), f"{name}[{i}]", "exec")
+
+
+def test_region_score_threshold_separate_from_b7():
+    from evidencekd.data.regions import region_score_threshold
+    from evidencekd.utils.config import Config
+    assert region_score_threshold(load_config(os.path.join(REPO, "configs", "decision.yaml"))) == 0.1
+    assert load_config(os.path.join(REPO, "configs", "detector.yaml")).eval.score_threshold == 0.3
+    assert region_score_threshold(Config({"data": {"detector_score_threshold": 0.25}})) == 0.25  # old name

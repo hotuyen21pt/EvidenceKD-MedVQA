@@ -477,7 +477,8 @@ NEEDS.update({
     "src/evidencekd/models/verifier.py": ["def train"],
     # the anatomy / calibrated-gate fixes: an older code zip lacks these
     "src/evidencekd/data/anatomy.py": ["def load_anatomy_sources", "cache_dir=weights_dir"],
-    "src/evidencekd/data/build_regions.py": ["--require-anatomy", "--anatomy-weights-dir"],
+    "src/evidencekd/data/build_regions.py": ["--require-anatomy", "--anatomy-weights-dir", "--region-score-threshold"],
+    "src/evidencekd/data/regions.py": ["def region_score_threshold"],
     "src/evidencekd/kd/kd_r.py": ["def fit_temperature", "def expected_calibration_error"],
 })
 '''
@@ -546,6 +547,17 @@ print("MEDGEMMA   ", f"{MEDGEMMA}  (model_type={model_type_of(MEDGEMMA)!r})" if 
       else "(none attached with a vision tower -> teacher / KD / generator L skipped)")
 print("ADAPTER    ", ADAPTER or "(none -> teacher skipped)")
 print("GEN_S_MODEL", GEN_S_MODEL or "(none -> generator S skipped; template generator only)")
+# RUN_TEACHER=True without the teacher used to print one line and carry on: the
+# session then spent hours on stage 1 and ended "successfully" with no KD-R, no
+# KD-C, no stage 2 and no Không-KD control. Stop before any training instead.
+if globals().get("RUN_TEACHER") and not (MEDGEMMA and ADAPTER):
+    raise SystemExit(
+        "RUN_TEACHER=True nhưng thiếu " + " và ".join(n for n, v in (("MedGemma", MEDGEMMA), ("adapter VinDr", ADAPTER)) if not v)
+        + " -> KD-R/KD-C/giai đoạn 2/baseline sẽ KHÔNG chạy.\n"
+        "  MedGemma: Add Input -> Models -> 'medgemma' -> google/medgemma-1.5-4b-it, framework Transformers "
+        "(chấp nhận license trên trang model trước).\n"
+        "  Adapter: Add Input dataset evidencekd-kaggle-adapter.\n"
+        "  Hoặc đặt RUN_TEACHER = False nếu cố ý chạy không có teacher.")
 '''
 
 FULL_ANATOMY = r'''
@@ -631,6 +643,8 @@ for name in ("detector", "decision", "teacher", "generator"):
         cfg["paths"]["detector_checkpoint"] = os.path.join(OUT, "detector", "detector.pt")
         cfg["paths"]["kd_r_cache"] = os.path.join(CACHE, "kd_r")
         cfg["train"]["batch_size"] = 16 if vram >= 14 else 8
+        if globals().get("REGION_SCORE_THRESHOLD") is not None:
+            cfg["data"]["region_score_threshold"] = float(REGION_SCORE_THRESHOLD)
     if name == "teacher":
         cfg["model"]["name"] = MEDGEMMA or cfg["model"]["name"]
         cfg["model"]["adapter"] = ADAPTER

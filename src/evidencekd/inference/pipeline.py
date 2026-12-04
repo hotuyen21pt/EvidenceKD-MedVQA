@@ -342,7 +342,7 @@ class Runner:
     def run(self, image, question: str, *, image_id: str = "upload", orig_size: tuple[int, int] | None = None,
             qtype: str | None = None) -> dict:
         import torch
-        from evidencekd.data.regions import regions_from_detections
+        from evidencekd.data.regions import region_score_threshold, regions_from_detections
         from evidencekd.eval.detection import Detection
         from evidencekd.labels import VQA_CLASSES as CLS
 
@@ -355,7 +355,7 @@ class Runner:
                 for b, l, s in zip(p["boxes"].tolist(), p["labels"].tolist(), p["scores"].tolist())]
         a = anatomy_for(self.anat, image_id, W, H)
         rs = regions_from_detections(image_id, W, H, dets, anatomy=a, max_regions=int(self.dcfg.data.max_regions),
-                                     score_threshold=float(self.dcfg.data.detector_score_threshold))
+                                     score_threshold=region_score_threshold(self.dcfg))
         fake = VQASample(f"{image_id}_q", image_id, "", "test", question, "", "", qtype or "Is_there", "", "",
                          None, None, "published", True, W, H, image.width, image.height)
         ds = self._DecisionDataset([fake], None, {image_id: rs}, "", self.tok, max_q_tokens=int(self.dcfg.data.max_question_tokens))

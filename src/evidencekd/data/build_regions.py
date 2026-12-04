@@ -27,7 +27,8 @@ import sys
 from evidencekd.data.anatomy import FALLBACK, anatomy_for, load_anatomy, load_anatomy_sources, segment_images
 from evidencekd.data.negatives import NegativeSpec, negative_samples, normal_image_records, write_negatives
 from evidencekd.data.qa_labels import labels_for, negative_labels
-from evidencekd.data.regions import regions_from_annotation, regions_from_detections, save_region_sets
+from evidencekd.data.regions import (region_score_threshold, regions_from_annotation, regions_from_detections,
+                                     save_region_sets)
 from evidencekd.data.vindr_processed import load_images, load_samples, splits_from_images
 from evidencekd.eval.vindr_bridge import load_detections
 from evidencekd.facts.build import build_background, save_background
@@ -43,8 +44,11 @@ def main(argv=None) -> int:
                     help="folder holding pspnet_chestxray_best_model_4.pth (default ~/.torchxrayvision)")
     ap.add_argument("--require-anatomy", action="store_true",
                     help="fail when no image could be segmented (no silent whole-image fallback)")
+    ap.add_argument("--region-score-threshold", type=float, default=None,
+                    help="override data.region_score_threshold for the val/test detector regions")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
+    region_thr = args.region_score_threshold if args.region_score_threshold is not None else region_score_threshold(cfg)
     proc, ds, derived = cfg.paths.processed_dir, cfg.paths.dataset_dir, cfg.paths.derived_dir
     os.makedirs(derived, exist_ok=True)
     images = load_images(proc)
@@ -85,11 +89,13 @@ def main(argv=None) -> int:
                 det_sets = [regions_from_detections(i, images[i].width, images[i].height, dets.get(i, ()),
                                                     anatomy=anatomy_for(anat, i, images[i].width, images[i].height),
                                                     max_regions=max_regions,
-                                                    score_threshold=float(cfg.data.detector_score_threshold))
+                                                    score_threshold=region_thr)
                             for i in ids]
                 save_region_sets(det_sets, os.path.join(derived, f"regions_{split}.json"))
                 n_empty = sum(1 for s in det_sets if not s.finding_regions)
-                print(f"[regions] {split}: detector regions for {len(det_sets)} images ({n_empty} without any box)")
+                n_reg = sum(len(s.finding_regions) for s in det_sets)
+                print(f"[regions] {split}: detector regions (score >= {region_thr}) for {len(det_sets)} images, "
+                      f"{n_reg / max(len(det_sets), 1):.1f} per image ({n_empty} without any box)")
             else:
                 print(f"[regions] {split}: {dpath} missing — run the stage-0 predict first; "
                       f"only the annotation regions were written")

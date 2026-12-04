@@ -160,6 +160,7 @@ BASELINE_BATCH = 4
 REQUIRE_ANATOMY = True         # spec: QA+Full dùng phân đoạn phổi/tim thật; False = cho phép fallback cả ảnh
 KD_R_REQUIRE_SENSITIVE = True  # spec §8 "Trước KD-R": teacher không nhạy với che vùng -> bỏ KD-R
 RUN_NO_KD_CONTROL = True       # Bảng E dòng "Không KD": giai đoạn 2 cùng lịch, lambda_kd_r = 0
+REGION_SCORE_THRESHOLD = None  # ngưỡng score vùng đề xuất val/test (None = config, 0.1); B7 vẫn dùng 0.3
 OFFLINE = None
 EPOCHS = None
 """ + nc.FINDERS + nc.CODE_CHECK + nc.FULL_NEEDS + nc.RESOLVE

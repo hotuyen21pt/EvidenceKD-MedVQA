@@ -532,13 +532,67 @@ else:
     _vlm = [d for d in find_inputs("config.json")
             if glob.glob(os.path.join(d, "*.safetensors")) and is_image_text_model(d)]
     MEDGEMMA = next(iter(sorted(_vlm, key=lambda h: ("medgemma" not in h.lower(), h.count("/"), h))), "")
-ADAPTER = ADAPTER or next((os.path.dirname(p) for p in glob.glob("/kaggle/input/**/adapter_config.json", recursive=True)
-                           if "checkpoint-" not in p), "")
+def model_hidden_size(d):
+    """hidden_size of the language model in a checkpoint's config.json, 0 when unknown."""
+    try:
+        with open(os.path.join(d, "config.json"), encoding="utf-8") as f:
+            c = json.load(f)
+    except Exception:
+        return 0
+    return int((c.get("text_config") or {}).get("hidden_size") or c.get("hidden_size") or 0)
+
+def adapter_hidden_size(d):
+    """Input width of the adapter's q_proj LoRA (= base hidden_size), 0 when unknown.
+
+    Read from the safetensors header only -- no torch, no 100 MB load.
+    """
+    import struct
+    p = os.path.join(d, "adapter_model.safetensors")
+    try:
+        with open(p, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            h = json.loads(f.read(n))
+    except Exception:
+        return 0
+    for k, v in h.items():
+        if "q_proj.lora_A" in k and isinstance(v, dict):
+            return int(v["shape"][1])
+    return 0
+
+def pick_adapter(cands, base):
+    """The adapter whose LoRA width matches `base`.
+
+    The first adapter_config.json under /kaggle/input is not necessarily ours:
+    a session with another input attached loaded an r=4 LoRA for a 5376-wide
+    model (27B) onto MedGemma-4B (2560) and every KD-R shard died in
+    load_state_dict with "size mismatch ... q_proj.lora_A".
+    """
+    cands = [c for c in dict.fromkeys(cands) if c]
+    want = model_hidden_size(base) if base else 0
+    for c in cands:
+        print(f"  adapter candidate {c}  width={adapter_hidden_size(c) or '?'}  (MedGemma width={want or '?'})")
+    if want:
+        ok = [c for c in cands if adapter_hidden_size(c) in (want, 0)]
+        ok.sort(key=lambda c: (adapter_hidden_size(c) != want,
+                               not any(t in c.lower() for t in ("evidencekd", "vindr", "adapter")), c.count("/")))
+        return ok[0] if ok else ""
+    return cands[0] if cands else ""
+
+def _adapters_under(root):
+    return [os.path.dirname(p) for p in glob.glob(os.path.join(root, "**/adapter_config.json"), recursive=True)
+            if "checkpoint-" not in p]
+
+if ADAPTER:
+    _w, _m = adapter_hidden_size(ADAPTER), model_hidden_size(MEDGEMMA) if MEDGEMMA else 0
+    if _w and _m and _w != _m:
+        raise SystemExit(f"ADAPTER={ADAPTER} is a LoRA for a {_w}-wide model, MEDGEMMA={MEDGEMMA} is {_m}-wide. "
+                         "Point ADAPTER at the VinDr adapter trained on this MedGemma.")
+else:
+    ADAPTER = pick_adapter(_adapters_under("/kaggle/input"), MEDGEMMA)
 if not ADAPTER:
     up = unpack("adapter_config.json")
     if up:
-        ADAPTER = next((os.path.dirname(p) for p in glob.glob(os.path.join(up, "**/adapter_config.json"), recursive=True)
-                        if "checkpoint-" not in p), "")
+        ADAPTER = pick_adapter(_adapters_under(up), MEDGEMMA)
 GEN_S_MODEL = GEN_S_MODEL or _find_dir(["spiece.model"], prefer="t5")
 if not GEN_S_MODEL:
     up = unpack("spiece.model")   # evidencekd-flan-t5-base.zip when Kaggle did not extract it

@@ -113,6 +113,18 @@ def main(argv=None) -> int:
         info = write_negatives(negs, os.path.join(derived, "negatives.jsonl"))
         print(f"[regions] negatives: {info['n_negatives']} ({len(normals)} normal images available)")
 
+    # Negatives on the TUNE images (val minus test) only, so pipeline --tune can
+    # choose the Yes/No threshold: the release has no negative question, and
+    # tuning on positives alone always lands on "say yes". Test is never touched.
+    if cfg.data.get("negatives", True):
+        import dataclasses
+        tune_ids = set(splits.tune)
+        tune_pos = [s for s in load_samples(proc, "val") if s.image_id in tune_ids]
+        tneg = [dataclasses.replace(s, split="val") for s in negative_samples(
+            tune_pos, images, [], NegativeSpec(per_positive_ratio=1.0, on_normal_images=False, seed=int(cfg.train.seed)))]
+        info = write_negatives(tneg, os.path.join(derived, "negatives_tune.jsonl"))
+        print(f"[regions] tune negatives (Yes/No threshold only): {info['n_negatives']} on {len(tune_ids)} tune images")
+
     from evidencekd.data.regions import load_region_sets
     rs_train = load_region_sets(os.path.join(derived, "regions_train.json"))
     with open(os.path.join(derived, "labels_train.jsonl"), "w", encoding="utf-8") as f:

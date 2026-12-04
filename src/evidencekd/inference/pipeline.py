@@ -275,6 +275,45 @@ def run_split(cfg, *, split: str, generator: str, decision_path: str | None, gen
     return info
 
 
+def tune_yes_threshold(cfg, decision_path: str, tune: set, *, finding_threshold: float) -> dict:
+    """The Yes/No threshold on the tune split, against synthetic negatives.
+
+    An Is_there / Yes_No question is answered "yes" -- and gets a box -- when the
+    asked finding passes ``finding_threshold`` AND ``yes_prob >= t``. The released
+    questions are all positives, so ``t`` is chosen by F1 over them plus the
+    ``derived/negatives_tune.jsonl`` questions (absent classes on tune images,
+    1:1 per class). Without negatives ``yes`` stays at its default, and says so.
+    """
+    from evidencekd.models.decision_branch import load_negatives
+    negs = {s.sample_id: s for s in load_negatives(os.path.join(cfg.paths.derived_dir, "negatives_tune.jsonl"))
+            if s.image_id in tune}
+    if not negs:
+        return {"yes_tuned": False, "yes_note": "no derived/negatives_tune.jsonl -> default yes threshold"}
+    pos = {s.sample_id: s for s in load_samples(cfg.paths.processed_dir, "val")
+           if s.image_id in tune and s.type in ("Is_there", "Yes_No")}
+    items = []                                   # (finding prob of the asked class, yes_prob, label)
+    with open(decision_path, encoding="utf-8") as f:
+        for line in f:
+            d = json.loads(line)
+            s, lab = (pos.get(d["sample_id"]), 1) if d["sample_id"] in pos else (negs.get(d["sample_id"]), 0)
+            if s is None or d.get("yes_prob") is None:
+                continue
+            asked = finding_in_text(s.question) or s.gt_finding
+            items.append((d["finding_probs"].get(asked, 0.0), d["yes_prob"], lab))
+    n_pos = sum(1 for *_, l in items if l); n_neg = len(items) - n_pos
+    if not n_pos or not n_neg:
+        return {"yes_tuned": False, "yes_note": f"tune Yes/No rows: {n_pos} positive, {n_neg} negative -> default"}
+    best = (-1.0, DEFAULT_THRESHOLDS["yes"])
+    for t in [i / 20 for i in range(1, 20)]:
+        tp = sum(1 for fp_, y, l in items if l and fp_ >= finding_threshold and y >= t)
+        fp = sum(1 for fp_, y, l in items if not l and fp_ >= finding_threshold and y >= t)
+        f1 = 2 * tp / max(2 * tp + fp + (n_pos - tp), 1)
+        if f1 > best[0]:
+            best = (f1, t)
+    print(f"[tune] yes threshold {best[1]} (F1 {best[0]:.4f} on {n_pos} pos / {n_neg} synthetic neg)")
+    return {"yes": best[1], "yes_tuned": True, "yes_f1_tune": round(best[0], 4), "yes_tune_n": [n_pos, n_neg]}
+
+
 def tune_thresholds(cfg, *, decision_path: str | None, out_path: str) -> dict:
     """Pick the finding threshold on the tune split by image-level F1 of the
     predicted finding set vs the fused annotation (the Table 4 criterion)."""
@@ -299,6 +338,7 @@ def tune_thresholds(cfg, *, decision_path: str | None, out_path: str) -> dict:
         if f1 > best[0]:
             best = (f1, t)
     thr = {**DEFAULT_THRESHOLDS, "finding": best[1], "tuned_on": "tune (val minus test)", "finding_f1_tune": round(best[0], 4)}
+    thr.update(tune_yes_threshold(cfg, dpath, tune, finding_threshold=best[1]))
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w") as f:
         json.dump(thr, f, indent=2)

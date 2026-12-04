@@ -478,7 +478,9 @@ NEEDS.update({
     # the anatomy / calibrated-gate fixes: an older code zip lacks these
     "src/evidencekd/data/anatomy.py": ["def load_anatomy_sources", "cache_dir=weights_dir"],
     "src/evidencekd/data/build_regions.py": ["--require-anatomy", "--anatomy-weights-dir", "--region-score-threshold"],
-    "src/evidencekd/data/regions.py": ["def region_score_threshold"],
+    "src/evidencekd/data/regions.py": ["def region_score_threshold", "best box of each class"],
+    "src/evidencekd/inference/pipeline.py": ["def run_split", "def tune_thresholds", "def tune_yes_threshold"],
+    "src/evidencekd/models/decision_branch.py": ["def train", "def predict", "negatives_tune.jsonl"],
     "src/evidencekd/kd/kd_r.py": ["def fit_temperature", "def expected_calibration_error"],
 })
 '''

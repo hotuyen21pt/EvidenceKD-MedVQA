@@ -567,6 +567,10 @@ def predict(cfg, *, checkpoint: str, split: str, out_path: str, batch_size: int 
     samples = load_samples(cfg.paths.processed_dir, split)
     if limit:
         samples = samples[:limit]
+    if split == "val":
+        # synthetic "No" questions on the tune images, for pipeline --tune's Yes/No
+        # threshold; run_split iterates the released samples, so they never reach a table
+        samples = samples + load_negatives(os.path.join(cfg.paths.derived_dir, "negatives_tune.jsonl"))
     rs_path = regions_path or os.path.join(cfg.paths.derived_dir, f"regions_{split}.json")
     region_sets = load_region_sets(rs_path)
     ds = DecisionDataset(samples, None, region_sets, cfg.paths.dataset_dir, tok,

@@ -140,17 +140,33 @@ def regions_from_detections(image_id: str, width: int, height: int,
                             detections: Sequence[Detection], *, anatomy: Anatomy | None,
                             max_regions: int = 8, score_threshold: float = 0.3,
                             nms_iou: float = 0.5) -> RegionSet:
-    """Inference regions: detector boxes above threshold, class-aware NMS, capped by score."""
+    """Inference regions: detector boxes above threshold, class-aware NMS, capped.
+
+    The cap keeps the best box of every detected class first, then fills the
+    remaining slots by score. Capping by score alone let one class with many
+    boxes push a low-scoring class out of the top ``max_regions``, and a
+    question about that class then had no region to point at -- no box.
+    """
     dets = sorted((d for d in detections if d.score >= score_threshold), key=lambda d: -d.score)
-    kept: list[Detection] = []
+    cands: list[Detection] = []
     for d in dets:
-        if any(k.class_name == d.class_name and iou(k.box, d.box) >= nms_iou for k in kept):
-            continue
         if d.box.is_degenerate():
             continue
-        kept.append(d)
+        if any(k.class_name == d.class_name and iou(k.box, d.box) >= nms_iou for k in cands):
+            continue
+        cands.append(d)
+    first: list[Detection] = []
+    seen: set[str] = set()
+    for d in cands:                       # best box of each class, in score order
+        if d.class_name not in seen:
+            seen.add(d.class_name); first.append(d)
+    kept = first[:max_regions]
+    for d in cands:                       # fill the rest by score
         if len(kept) >= max_regions:
             break
+        if not any(d is k for k in kept):
+            kept.append(d)
+    kept.sort(key=lambda d: -d.score)
     regs = [Region(f"R{i + 1:02d}", KIND_FINDING, d.class_name, d.box, d.score) for i, d in enumerate(kept)]
     return RegionSet(image_id, width, height, "detector", tuple(regs + anatomy_regions(anatomy)))
 

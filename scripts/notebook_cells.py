@@ -472,6 +472,7 @@ NEEDS.update({
     "src/evidencekd/eval/vindr_tables.py": ["def evaluate"],
     "src/evidencekd/eval/medgemma_baseline.py": ["def baseline_rows", "def adapter_for"],
     "src/evidencekd/teacher/kd_r_targets.py": ["def generate_shard", "def gate_shards"],
+    "src/evidencekd/teacher/medgemma.py": ["TEACHER_4BIT_BELOW_GB"],
     "src/evidencekd/teacher/kd_c_targets.py": ["def generate_shard"],
     "src/evidencekd/models/generator_s.py": ["def train"],
     "src/evidencekd/models/verifier.py": ["def train"],

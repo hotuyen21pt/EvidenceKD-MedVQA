@@ -37,10 +37,11 @@ class TestResolve4bit:
         assert resolve_4bit(teacher_cfg(load_in_4bit=True), None, vram_gb=80.0) is True
         assert resolve_4bit(teacher_cfg(load_in_4bit=False), None, vram_gb=8.0) is False
 
-    @pytest.mark.parametrize("vram,expected", [(15.0, True), (16.0, True), (23.9, True),
-                                               (24.0, False), (40.0, False), (80.0, False)])
+    @pytest.mark.parametrize("vram,expected", [(8.0, True), (11.9, True), (12.0, False), (15.0, False),
+                                               (22.0, False), (24.0, False), (80.0, False)])
     def test_null_means_decide_by_vram(self, vram, expected):
-        # configs/teacher.yaml: "null = 4-bit on GPUs under ~24 GB"
+        # configs/teacher.yaml: "null = 4-bit only on GPUs under 12 GB" -- the teacher
+        # only runs inference; a 22 GB Kaggle GPU with no bitsandbytes must load bf16
         assert resolve_4bit(teacher_cfg(), None, vram_gb=vram) is expected
 
     def test_a_cpu_run_reports_zero_vram_and_gets_4bit(self):

@@ -50,21 +50,32 @@ def gpu_memory_gb() -> float:
     return torch.cuda.get_device_properties(0).total_memory / 2**30
 
 
+#: Below this much VRAM the teacher is loaded in 4-bit. The teacher only runs
+#: inference -- MedGemma-4B is ~8-9 GB in bf16/fp16 plus a batch of masked
+#: images -- so the 24 GB floor vindr_cxr_vqa uses for *training* does not apply.
+TEACHER_4BIT_BELOW_GB = 12.0
+
+
 def resolve_4bit(cfg, override: bool | None = None, *, vram_gb: float | None = None) -> bool:
     """A concrete bool for ``load_in_4bit`` — never ``None``.
 
-    ``configs/teacher.yaml`` documents ``load_in_4bit: null`` as "4-bit on GPUs
-    under ~24 GB", but nothing implemented that: the ``None`` was handed
-    straight to ``vindr_cxr_vqa.load_base_model``, which then fell back to
-    ``cfg.train.load_in_4bit`` — a key EvidenceKD's teacher config has never
-    had. Decide it here so that fallback is never reached.
+    ``configs/teacher.yaml`` leaves ``load_in_4bit: null``; the ``None`` must
+    not reach ``vindr_cxr_vqa.load_base_model``, which would fall back to
+    ``cfg.train.load_in_4bit``, a key this config does not have.
+
+    With ``null``, 4-bit is chosen only when the GPU is small
+    (< ``TEACHER_4BIT_BELOW_GB``). A 22 GB Kaggle GPU used to get 4-bit under
+    the old "< 24 GB" rule, and with no bitsandbytes offline vindr's loader
+    then stopped the KD-R canary -- for a model that fits unquantized with room
+    to spare. On a small GPU without bitsandbytes, vindr's loader stops with an
+    actionable message, which beats running out of memory mid-shard.
     """
     if override is not None:
         return bool(override)
     configured = cfg.model.get("load_in_4bit")
     if configured is not None:
         return bool(configured)
-    return (gpu_memory_gb() if vram_gb is None else vram_gb) < 24.0
+    return (gpu_memory_gb() if vram_gb is None else vram_gb) < TEACHER_4BIT_BELOW_GB
 
 
 def check_image_text_model(name: str) -> None:

@@ -16,7 +16,7 @@ model:
   adapter: ../VinDR-CXR-VQA/outputs/medgemma-lora-unzipped
   attn_implementation: eager
   torch_dtype: auto
-  load_in_4bit: null                     # null = 4-bit on GPUs under ~24 GB
+  load_in_4bit: null                     # null = 4-bit only on GPUs under 12 GB (inference only; ~9 GB in bf16)
 
 generation:
   max_new_tokens: 256                    # B4 answers

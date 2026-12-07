@@ -101,7 +101,11 @@ def compute(cfg, *, pipeline_path: str, split: str, iou_threshold: float = 0.5) 
         if r.get("answer_box"):
             v = iou(Box(*r["answer_box"], class_name=""), s.gt_box)
         ious.append(v); ground.append(v >= iou_threshold)
-        correct = s.gt_finding in r.get("finding", []) or s.gt_finding.lower() in r["answer"].lower()
+        if s.type in ("Is_there", "Yes_No"):
+            # a yes/no question is answered by its yes/no, not by naming the finding
+            correct = r["answer"].strip().lower().startswith("yes")
+        else:
+            correct = s.gt_finding in r.get("finding", []) or s.gt_finding.lower() in r["answer"].lower()
         ag.append(correct and v >= iou_threshold)
     table_b = {"grounding_at_iou": round(sum(ground) / len(ground), 4) if ground else None, "miou": round(sum(ious) / len(ious), 4) if ious else None,
                "answer_and_grounding": round(sum(ag) / len(ag), 4) if ag else None, "n": len(ground), "iou_threshold": iou_threshold}

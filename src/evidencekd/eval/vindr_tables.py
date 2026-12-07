@@ -49,14 +49,26 @@ def evaluate(cfg, *, pred_path: str, split: str, out_path: str | None = None, ma
         return json.load(f)
 
 
+def _num(x, fmt=".3f") -> str:
+    return format(x, fmt) if isinstance(x, (int, float)) else "–"
+
+
 def table_rows(result: dict, name: str) -> str:
     v, d, l = result["vqa"], result["detection"], result["localization"]
-    return (f"| {name} | {v['f1']:.3f} | {v['precision']:.3f} | {v['recall']:.3f} | {d['precision']:.3f} | {d['recall']:.3f} | "
-            f"{d['miou_tp']:.3f} | {l['iou_ge_0.5_pct']:.1f} | {l['iou_ge_0.3_pct']:.1f} |")
+    g = result.get("grounding") or {}
+    return (f"| {name} | {v['f1']:.3f} | {v['precision']:.3f} | {v['recall']:.3f} | {_num(v.get('accuracy') if 'n_questions' in v else None)} | "
+            f"{_num((v.get('binary') or {}).get('f1'))} | {d['precision']:.3f} | {d['recall']:.3f} | "
+            f"{d['miou_tp']:.3f} | {l['iou_ge_0.5_pct']:.1f} | {l['iou_ge_0.3_pct']:.1f} | "
+            f"{_num(g.get('hit_rate'))} | {_num(g.get('grounded_accuracy'))} |")
 
 
 def render(results: dict[str, dict], *, with_paper: bool = True) -> str:
-    lines = ["| System | T4 F1 | T4 P | T4 R | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % |", "|---|---|---|---|---|---|---|---|---|"]
+    """T4 is per question when the scorer reports ``n_questions`` (Yes/No read by
+    polarity); ``Acc``/``YN F1`` and the two grounding columns are blank for a
+    scorer -- or the paper -- that does not report them."""
+    lines = ["| System | T4 F1 | T4 P | T4 R | T4 Acc | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
+             "| Box hit/q | Đúng + box |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if with_paper:
         try:
             from vindr_cxr_vqa.results import PAPER

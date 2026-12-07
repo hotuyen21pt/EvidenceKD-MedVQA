@@ -65,6 +65,38 @@ def select_samples(cfg, *, shard: int, n_shards: int):
     return samples[shard::n_shards]
 
 
+def _is_oom(exc: BaseException) -> bool:
+    return type(exc).__name__ == "OutOfMemoryError" or "out of memory" in str(exc).lower()
+
+
+def logprob_in_batches(teacher, ims, question: str, answer: str, bs: int) -> tuple[list[float], int]:
+    """``answer_logprob`` over ``ims`` in chunks of ``bs``, halving ``bs`` on CUDA OOM.
+
+    Each 896 px image is 4,096 vision tokens; with eager attention SigLIP holds a
+    (16, 4096, 4096) fp32 score matrix per image per layer, about 1 GB. Nine
+    images in one forward (the old default) ran a 22 GB GPU out of memory inside
+    the vision tower. Returns the log-probs and the batch size that worked, so
+    the caller keeps the smaller size for the remaining samples.
+    """
+    bs = max(1, int(bs))
+    while True:
+        try:
+            out: list[float] = []
+            for i in range(0, len(ims), bs):
+                out += teacher.answer_logprob(ims[i:i + bs], question, answer)
+            return out, bs
+        except Exception as exc:  # torch.OutOfMemoryError, or RuntimeError on older torch
+            if not _is_oom(exc) or bs == 1:
+                raise
+            try:
+                import torch
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            bs = max(1, bs // 2)
+            print(f"[kd_r] CUDA out of memory -> batch_images {bs}")
+
+
 def generate_shard(cfg, *, shard: int, n_shards: int, limit: int | None = None, adapter: str | None = None) -> str:
     from PIL import Image
 
@@ -95,6 +127,7 @@ def generate_shard(cfg, *, shard: int, n_shards: int, limit: int | None = None, 
             f.write(json.dumps(header) + "\n")
 
     max_regions = int(cfg.kd_r.max_regions)
+    bs = int(cfg.kd_r.get("batch_images", 3))
     t0 = time.time()
     with open(path, "a", encoding="utf-8") as f:
         for k, s in enumerate(todo):
@@ -106,10 +139,7 @@ def generate_shard(cfg, *, shard: int, n_shards: int, limit: int | None = None, 
             ims = [img] + [mask_region(img, r.box, fx, fy, method=cfg.kd_r.mask_method,
                                        fill=int(cfg.kd_r.get("fill_value", 0)),
                                        blur_sigma=float(cfg.kd_r.get("blur_sigma", 8.0))) for r in regs]
-            logps: list[float] = []
-            bs = int(cfg.kd_r.get("batch_images", 9))
-            for i in range(0, len(ims), bs):
-                logps += teacher.answer_logprob(ims[i:i + bs], s.question, a_star)
+            logps, bs = logprob_in_batches(teacher, ims, s.question, a_star, bs)
             logp0, masked = logps[0], logps[1:]
             rel = [counterfactual_relevance(logp0, lm) if math.isfinite(lm) else 0.0 for lm in masked]
             pi_t = teacher_distribution(rel, r_null=float(cfg.kd_r.r_null), tau=float(cfg.kd_r.tau)) if rel else [1.0]

@@ -35,7 +35,8 @@ kd_r:
   delta: 0.5                             # gate: teacher mass on the target region
   subset_fraction: 1.0                   # 0.5 = half the training images (design Q3)
   shard_size: 500
-  batch_images: 9                        # original + up to 8 masked images per forward
+  batch_images: 3                        # images per forward (original + masked); halved automatically on CUDA OOM.
+                                         # 9 ran a 22 GB GPU out of memory in SigLIP's eager attention (~1 GB/image/layer)
 
 kd_c:
   granularity: claim                     # claim | sample | none

@@ -438,6 +438,29 @@ def code(text: str) -> dict:
             "source": text.strip("\n").splitlines(keepends=True)}
 
 
+def timed(text: str) -> str:
+    """Wrap a full-pipeline cell so it yields to the session clock.
+
+    Once ``SKIP_REST`` is set (session time used up, or the teacher left
+    unfinished) the cell only says so. An exception raised after it was set --
+    a step stopped mid-way leaves a file missing -- is reported, not raised:
+    Kaggle stops "Run All" at the first error, and the save cell after it is
+    the one thing a cut-short session must still reach. Errors while time is
+    left are raised exactly as before.
+    """
+    body = "\n".join(("        " + ln) if ln.strip() else ln for ln in text.strip("\n").splitlines())
+    return ("if SKIP_REST:\n"
+            "    print('bỏ qua ô này --', SKIP_REST, '-> phiên sau Add Input evidencekd-full.zip để chạy tiếp')\n"
+            "else:\n"
+            "    print(f'[đồng hồ phiên] còn {minutes_left():.0f} phút')\n"
+            "    try:\n"
+            f"{body}\n"
+            "    except BaseException as _e:\n"
+            "        if not SKIP_REST:\n"
+            "            raise\n"
+            "        print('ô dừng giữa chừng --', SKIP_REST, '|', repr(_e)[:300])\n")
+
+
 def notebook(cells: list[dict]) -> dict:
     # No `kaggle` metadata block and no accelerator key on purpose: importing
     # a notebook that carries them resets the user's attached inputs.
@@ -714,15 +737,38 @@ for name in ("detector", "decision", "teacher", "generator"):
 print(CFG)
 assert os.path.isfile(os.path.join(common["processed_dir"], "train.jsonl"))
 
+# Kaggle kills a session at 12 h and keeps NOTHING of a run that did not finish,
+# so evidencekd-full.zip (the last cell) must always be reached. Every step gets
+# the time left before SESSION_LIMIT_MIN - SAVE_RESERVE_MIN; a step that would run
+# past it is stopped (all training resumes from its last checkpoint, the KD caches
+# from their last row), SKIP_REST is set, and the remaining cells only print why.
+SKIP_REST = ""
+
+def minutes_left():
+    t0 = globals().get("SESSION_T0") or time.time()
+    return globals().get("SESSION_LIMIT_MIN", 690) - (time.time() - t0) / 60
+
 def sh(*args, check=True):
+    global SKIP_REST
     cmd = [sys.executable, "-m", *[str(a) for a in args]]
-    print("$", " ".join(cmd), flush=True)
+    left = minutes_left() - globals().get("SAVE_RESERVE_MIN", 20)
+    if SKIP_REST or left < 1:
+        SKIP_REST = SKIP_REST or "hết giờ phiên"
+        print("$ (bỏ qua --", SKIP_REST + ")", " ".join(cmd[2:]), flush=True)
+        return 124
+    print("$", " ".join(cmd), f"   [còn {left:.0f} phút trước khi lưu]", flush=True)
     t0 = time.time()
-    r = subprocess.run(cmd)
-    print(f"  -> exit {r.returncode} in {(time.time() - t0) / 60:.1f} min", flush=True)
-    if check and r.returncode != 0:
+    try:
+        rc = subprocess.run(cmd, timeout=left * 60).returncode
+    except subprocess.TimeoutExpired:
+        SKIP_REST = "hết giờ phiên"
+        print(f"  -> dừng sau {(time.time() - t0) / 60:.1f} min: hết giờ phiên. Phiên sau Add Input "
+              "evidencekd-full.zip, bước này chạy tiếp từ checkpoint / dòng cache cuối.", flush=True)
+        return 124
+    print(f"  -> exit {rc} in {(time.time() - t0) / 60:.1f} min", flush=True)
+    if check and rc != 0:
         raise SystemExit(f"step failed: {' '.join(cmd)}")
-    return r.returncode
+    return rc
 '''
 
 FULL_STAGE0 = r'''
@@ -796,8 +842,9 @@ if not HAVE_TEACHER:
               " and stage 2 falls back to the stage-1 checkpoint.")
 else:
     t_start = time.time()
+    TEACHER_INCOMPLETE = []
     def budget_left():
-        return (time.time() - t_start) / 60 < TEACHER_BUDGET_MIN
+        return (time.time() - t_start) / 60 < TEACHER_BUDGET_MIN and not SKIP_REST
 
     def run_shards(module, kind):
         """Shards are check=False so one bad sample cannot lose a whole session.
@@ -806,11 +853,14 @@ else:
         tried = fails = 0
         for shard in range(KD_SHARDS):
             if not budget_left():
-                print(f"{kind}: time budget reached; resume next session"); break
+                print(f"{kind}: time budget reached; resume next session")
+                TEACHER_INCOMPLETE.append(f"{kind} dừng ở shard {shard}/{KD_SHARDS}"); break
             tried += 1
             rc = sh(module, "--config", CFG["teacher"], "--shard", shard, "--n-shards", KD_SHARDS,
                     *(["--limit", str(SMOKE)] if SMOKE else []), check=False)
             fails += (rc != 0)
+        if fails and not any(x.startswith(kind) for x in TEACHER_INCOMPLETE):
+            TEACHER_INCOMPLETE.append(f"{kind}: {fails} shard lỗi")
         produced = len(glob.glob(os.path.join(CACHE, kind.lower().replace("-", "_"), "*.jsonl")))
         print(f"{kind}: {tried} shard chay, {fails} fail, {produced} file cache")
         if tried and not produced:
@@ -834,6 +884,12 @@ else:
     # the gate (calibrated c_n) and the sensitivity check run at the start of
     # stage 2, so a KD-R cache restored from an earlier session goes through them too
     run_shards("evidencekd.teacher.kd_c_targets", "KD-C")
+    if TEACHER_INCOMPLETE and not ALLOW_PARTIAL_KD and not SMOKE:
+        # Stage 2 on a half-filled cache would distil from half the teacher, and the
+        # next session would find decision_stage2.pt and never redo it. Save and stop.
+        SKIP_REST = SKIP_REST or ("teacher chưa xong (" + "; ".join(TEACHER_INCOMPLETE) + ")")
+        print("!!", SKIP_REST, "-> giai đoạn 2/3, baseline, eval để phiên sau. "
+              "Ô cuối vẫn lưu evidencekd-full.zip; phiên sau Add Input file đó, teacher chạy tiếp phần còn lại.")
 '''
 
 FULL_STAGE2 = r'''

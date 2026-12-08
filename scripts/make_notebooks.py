@@ -138,6 +138,11 @@ giai đoạn 2 (`RUN_NO_KD_CONTROL`) — dòng đầu Bảng E, không có nó t
 """
 
 SETUP_FULL = """
+import time as _time
+SESSION_T0 = _time.time()      # đồng hồ phiên bắt đầu từ ô này
+SESSION_LIMIT_MIN = 690        # Kaggle GPU tối đa 12 h/phiên; dừng ở 11 h 30
+SAVE_RESERVE_MIN = 20          # phút chừa cho ô lưu evidencekd-full.zip
+ALLOW_PARTIAL_KD = False       # True = vẫn chạy giai đoạn 2 khi teacher chưa xong (vd. một shard lỗi mãi)
 BUNDLE = ""; IMAGES = ""; WEIGHTS = ""
 MEDGEMMA = ""        # thư mục MedGemma (config.json + *.safetensors); "" = tự tìm
 ADAPTER = ""         # thư mục adapter VinDr (adapter_config.json); "" = tự tìm
@@ -152,7 +157,7 @@ RETRAIN_GENERATOR = False   # True = train lai verifier + generator S dù output
 RUN_TEACHER = True
 KD_SHARDS = 30
 KD_R_SUBSET = 0.5        # 0.5 = nửa số ảnh train (design Q3); 1.0 = tất cả
-TEACHER_BUDGET_MIN = 420 # phút tối đa dành cho KD-R + KD-C trong phiên này
+TEACHER_BUDGET_MIN = 420 # phút tối đa cho KD-R + KD-C trong phiên này (còn bị giới hạn bởi SESSION_LIMIT_MIN)
 RUN_BASELINES = True     # chạy MedGemma pretrained + B4 trên CHÍNH split này, để
                          # bảng 4-6 so sánh được cùng chế độ (spec §"Sau giai đoạn 1")
 BASELINE_SPLITS = ("test", "val")   # test (300) trước; val (659) để đặt cạnh số paper
@@ -178,22 +183,22 @@ def build_full() -> dict:
         nc.md("## 1. Config cho mọi giai đoạn + khôi phục output phiên trước"),
         nc.code(nc.FULL_CONFIG),
         nc.md("## 2. Giai đoạn 0 — detector (train nếu chưa có) + B7 Bảng 4–6"),
-        nc.code(nc.FULL_STAGE0),
+        nc.code(nc.timed(nc.FULL_STAGE0)),
         nc.md("## 3. Vùng ứng viên, giải phẫu, mẫu âm, nhãn — và self-test oracle qua scorer VinDr"),
-        nc.code(nc.FULL_DERIVED),
+        nc.code(nc.timed(nc.FULL_DERIVED)),
         nc.md("## 4. Giai đoạn 1 — decision branch, dự đoán val/test, chọn ngưỡng trên val∖test"),
-        nc.code(nc.FULL_STAGE1),
+        nc.code(nc.timed(nc.FULL_STAGE1)),
         nc.md("## 5. Teacher MedGemma — KD-R (che vùng) và KD-C (rationale), có ngân sách thời gian"),
-        nc.code(nc.FULL_TEACHER),
+        nc.code(nc.timed(nc.FULL_TEACHER)),
         nc.md("## 6. Giai đoạn 2 — cổng KD-R (c_n hiệu chỉnh) → kiểm tra độ nhạy teacher → KD-R + faithfulness, "
               "và đối chứng Không KD cùng lịch"),
-        nc.code(nc.FULL_STAGE2),
+        nc.code(nc.timed(nc.FULL_STAGE2)),
         nc.md("## 7. Giai đoạn 3 — verifier học (khi có KD-C) và generator S (khi có flan-T5)"),
-        nc.code(nc.FULL_STAGE3),
+        nc.code(nc.timed(nc.FULL_STAGE3)),
         nc.md("## 8. Baseline MedGemma trên chính split này — pretrained và B4 (fine-tuned)"),
-        nc.code(nc.FULL_BASELINES),
+        nc.code(nc.timed(nc.FULL_BASELINES)),
         nc.md("## 9. Suy luận Proposed-S và chấm: Bảng A–C, F (spec) + Bảng 4–6 (VinDr) + faithfulness"),
-        nc.code(nc.FULL_EVAL),
+        nc.code(nc.timed(nc.FULL_EVAL)),
         nc.md("## 10. Lưu output để resume / tải về"),
         nc.code(nc.FULL_SAVE),
     ])

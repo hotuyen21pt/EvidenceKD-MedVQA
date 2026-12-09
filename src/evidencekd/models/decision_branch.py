@@ -271,12 +271,13 @@ def build_model(cfg, *, vocab_size: int, detector_ckpt: str | None):
             self.f1 = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Dropout(drop), nn.Linear(4 * d, d))
             self.f2 = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Dropout(drop), nn.Linear(4 * d, d))
 
-        def forward(self, r, rmask, q, qmask):
+        def forward(self, r, rmask, q, qmask, need_weights: bool = False):
             r = self.n1(r + self.r2q(r, q, q, key_padding_mask=~qmask)[0])
             r = self.n2(r + self.f1(r))
-            q = self.n3(q + self.q2r(q, r, r, key_padding_mask=~rmask)[0])
+            q2r, attn = self.q2r(q, r, r, key_padding_mask=~rmask, need_weights=need_weights)
+            q = self.n3(q + q2r)
             q = self.n4(q + self.f2(q))
-            return r, q
+            return r, q, attn          # attn: (B, Lq, 1+M) averaged over heads, or None
 
     class DecisionBranch(nn.Module):
         def __init__(self):
@@ -328,6 +329,10 @@ def build_model(cfg, *, vocab_size: int, detector_ckpt: str | None):
             self.align_q = nn.Linear(d, d)
             self.align_r = nn.Linear(d, d)
             self.d = d
+            # AT2 (spec 2026-12-09 §5.3): train-time class-embedding dropout on finding regions;
+            # ``no_class_emb`` drops them all (predict --no-class-emb, the shortcut probe).
+            self.class_emb_drop = float(cfg.model.get("class_emb_drop", 0.0))
+            self.no_class_emb = False
 
         def train(self, mode: bool = True):
             super().train(mode)
@@ -335,7 +340,9 @@ def build_model(cfg, *, vocab_size: int, detector_ckpt: str | None):
             return self
 
         # ---- region features -------------------------------------------
-        def region_tokens(self, images, boxes, kinds, classes, rmask):
+        def region_tokens(self, images, boxes, kinds, classes, rmask, drop_class=None):
+            if drop_class is not None:                        # (B, M) bool: True -> CLASS_PAD
+                classes = classes.masked_fill(drop_class, CLASS_PAD)
             with torch.no_grad():
                 il, _ = self.transform(images)
                 feats = self.backbone(il.tensors)
@@ -363,23 +370,35 @@ def build_model(cfg, *, vocab_size: int, detector_ckpt: str | None):
             return self.region_norm(torch.cat([img[:, None], out], 1))   # (B, 1+M, d), IMG first
 
         # ---- full forward ------------------------------------------------
-        def forward(self, batch, *, drop_region=None):
-            images = [im.to(self.ptr_null.device) for im in batch["images"]]
+        def forward(self, batch, *, drop_region=None, tokens=None, questions=None):
+            """``tokens``: region tokens of an earlier forward on the same images (skips the
+            backbone); ``questions``: a dict with ``q_ids``/``q_mask``/``questions`` that
+            replaces the batch's question (consistency pairs)."""
             dev = self.ptr_null.device
-            boxes, kinds, classes = batch["boxes"].to(dev), batch["kinds"].to(dev), batch["classes"].to(dev)
+            kinds, classes = batch["kinds"].to(dev), batch["classes"].to(dev)
             rmask = batch["rmask"].to(dev)
-            tokens = self.region_tokens(images, boxes, kinds, classes, rmask)
+            if tokens is None:
+                images = [im.to(dev) for im in batch["images"]]
+                boxes = batch["boxes"].to(dev)
+                drop_class = None
+                if self.no_class_emb:
+                    drop_class = (kinds == KIND_FIND) & rmask
+                elif self.training and self.class_emb_drop > 0:
+                    drop_class = (torch.rand(kinds.shape, device=dev) < self.class_emb_drop) & (kinds == KIND_FIND) & rmask
+                tokens = self.region_tokens(images, boxes, kinds, classes, rmask, drop_class=drop_class)
+            qb = questions if questions is not None else batch
             tmask = torch.cat([torch.ones(rmask.shape[0], 1, dtype=torch.bool, device=dev), rmask], 1)
             if drop_region is not None:                       # (B, 1+M) bool: True = drop
                 tmask = tmask & ~drop_region
             if getattr(self.text, "hf", False):
-                q_ids, q_mask = self.text.encode_texts(batch["questions"], 48, dev)
+                q_ids, q_mask = self.text.encode_texts(qb["questions"], 48, dev)
             else:
-                q_ids, q_mask = batch["q_ids"].to(dev), batch["q_mask"].to(dev)
+                q_ids, q_mask = qb["q_ids"].to(dev), qb["q_mask"].to(dev)
             q, q_mask = self.text(q_ids, q_mask)
             r = tokens
-            for blk in self.fusion:
-                r, q = blk(r, tmask, q, q_mask)
+            attn = None
+            for k, blk in enumerate(self.fusion):
+                r, q, attn = blk(r, tmask, q, q_mask, need_weights=(k == len(self.fusion) - 1))
             x = torch.cat([r, q], 1)
             xmask = torch.cat([tmask, q_mask], 1)
             h = self.evidence(x, src_key_padding_mask=~xmask)
@@ -405,7 +424,7 @@ def build_model(cfg, *, vocab_size: int, detector_ckpt: str | None):
                 "yn_logits": self.yn_head(qr), "side_logits": self.side_head(qr), "count_logits": self.count_head(qr),
                 "align_q": F.normalize(self.align_q(q_pool), dim=-1),
                 "align_r": F.normalize(self.align_r(regf), dim=-1),
-                "fmask": fmask,
+                "fmask": fmask, "tokens": tokens, "attn_q2r": attn, "q_mask": q_mask,
             }
 
     return DecisionBranch()
@@ -481,13 +500,75 @@ def compute_losses(model, out, batch, cfg, *, stage: int) -> dict:
             cf = cf.masked_fill(torch.cat([~fmask, torch.zeros(B, 1, dtype=torch.bool, device=dev)], 1), -1e4)
             pi_cf = torch.softmax(cf, -1)
             losses["faith"] = (pi_cf[ok] * (torch.log(pi_cf[ok].clamp_min(1e-12)) - logp[ok])).sum(-1).mean()
+    trust_w = _trust_losses(model, out, batch, cfg, losses)
     weights = {"rel": cfg.loss.lambda_rel, "align": cfg.loss.lambda_align, "qtype": cfg.loss.lambda_answer,
                "finding": cfg.loss.lambda_answer, "yes_no": cfg.loss.lambda_answer, "side": cfg.loss.lambda_answer,
                "count": cfg.loss.lambda_answer, "pointer": cfg.loss.lambda_pointer,
-               "kd_r": cfg.loss.lambda_kd_r, "faith": cfg.loss.lambda_faith}
+               "kd_r": cfg.loss.lambda_kd_r, "faith": cfg.loss.lambda_faith, **trust_w}
     total = sum(float(weights[k]) * v for k, v in losses.items())
     losses["total"] = total
     return losses
+
+
+def _pair_batch(batch) -> dict:
+    """The partner half of a batch carrying consistency pairs (keys without ``pair_``)."""
+    return {k[5:]: v for k, v in batch.items() if k.startswith("pair_") and k not in ("pair_mask", "pair_kind")}
+
+
+def _trust_losses(model, out, batch, cfg, losses: dict) -> dict:
+    """C1-C3 and AT1 (spec 2026-12-09 §5.2-5.3). Each runs only when its lambda > 0,
+    so with the default config nothing here is computed and ``losses`` is unchanged.
+    Returns the weights of the keys it added."""
+    import torch
+    from evidencekd.kd import consistency as C
+
+    lam = {k: float(cfg.loss.get(f"lambda_{k}", 0.0)) for k in ("cons_para", "cons_cross", "cons_image", "attn")}
+    if not any(v > 0 for v in lam.values()):
+        return {}
+    dev = out["rel_logits"].device
+    fmask = out["fmask"]
+    Mf = fmask.shape[1]
+    asked = batch["asked"].to(dev)
+    neg = batch["is_negative"].to(dev)
+    if lam["cons_cross"] > 0:
+        ok = asked != IGNORE
+        if ok.any():
+            f_asked = out["finding_logits"].gather(1, asked.clamp(min=0)[:, None]).squeeze(1)
+            region_class = batch["classes"].to(dev)[:, :Mf]
+            losses["cons_cross"] = C.cross_consistency(out["yn_logits"][ok], f_asked[ok], out["ptr_logits"][ok],
+                                                       region_class[ok], asked[ok])
+    if lam["attn"] > 0 and out.get("attn_q2r") is not None:
+        a = out["attn_q2r"][:, :, 1:1 + Mf]                               # question tokens x finding regions
+        qm = out["q_mask"].float()[..., None]
+        a = (a * qm).sum(1) / qm.sum(1).clamp_min(1.0)
+        target = batch["ptr"].to(dev) * (~neg)[:, None]
+        if (target.sum(1) > 0).any():
+            losses["attn"] = C.attention_target_kl(a, target, fmask)
+    pm = batch.get("pair_mask")
+    if (lam["cons_para"] > 0 or lam["cons_image"] > 0) and pm is not None and bool(pm.any()):
+        kinds = batch["pair_kind"]
+        pb = _pair_batch(batch)
+        same_image = all(k in (None, "para", "qtype") for k in kinds)
+        if same_image:      # every partner is on its row's image: reuse the region tokens
+            o2 = model(pb, tokens=out["tokens"], questions=pb)
+        else:
+            o2 = model(pb)
+        pm = pm.to(dev)
+        para = pm & torch.tensor([k in ("para", "qtype") for k in kinds], device=dev)
+        if lam["cons_para"] > 0 and para.any():
+            k = min(Mf, o2["fmask"].shape[1])
+            p1 = torch.cat([out["ptr_logits"][:, :k], out["ptr_logits"][:, -1:]], 1)
+            p2 = torch.cat([o2["ptr_logits"][:, :k], o2["ptr_logits"][:, -1:]], 1)
+            losses["cons_para"] = C.js_divergence(p1, p2, para) + C.js_divergence(out["yn_logits"], o2["yn_logits"], para)
+        mism = pm & torch.tensor([k == "mismatch" for k in kinds], device=dev)
+        if lam["cons_image"] > 0 and mism.any():
+            # the row on the image WITH the class is the positive, whichever half it sits in
+            first_pos = ~neg
+            y1, y2 = out["yn_logits"][mism], o2["yn_logits"][mism]
+            fp = first_pos[mism][:, None]
+            pos, negl = torch.where(fp, y1, y2), torch.where(fp, y2, y1)
+            losses["cons_image"] = C.image_margin(pos, negl, float((cfg.get("consistency") or {}).get("margin", 2.0)))
+    return {k: lam[k] for k in lam if k in losses}
 
 
 # ---------------------------------------------------------------------------

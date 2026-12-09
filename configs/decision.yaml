@@ -52,6 +52,7 @@ augment:
 # question (paraphrase / other type / mismatched image) for the C1-C3 losses.
 consistency:
   pair_p: 0.0
+  margin: 2.0                       # C3 hinge margin on the yes-logit difference
 
 text_encoder:
   # "simple": word embeddings + 2 Transformer layers trained from scratch
@@ -72,6 +73,7 @@ model:
   dropout: 0.1
   pointer_top_k: 3
   pointer_min_probability: 0.05
+  class_emb_drop: 0.0           # AT2: train-time prob. of replacing a finding region's class embedding by PAD
 
 loss:
   lambda_rel: 1.0
@@ -82,6 +84,11 @@ loss:
   lambda_faith: 0.5         # stage 2, counterfactual on region tokens
   align_tau: 0.07
   kd_r_tau: 1.0
+  # trustworthy consistency (spec 2026-12-09 §5.2-5.3); 0 = off
+  lambda_cons_para: 0.0     # C1: JS between paraphrase / other-type pairs (needs consistency.pair_p > 0)
+  lambda_cons_cross: 0.0    # C2: P(yes) ~ sigmoid(finding[X]) ~ 1 - pi_null, no pointer mass off class X
+  lambda_cons_image: 0.0    # C3: yes(I with X) - yes(J without X) >= margin (needs augment.mismatch + pair_p)
+  lambda_attn: 0.0          # AT1: question->region attention KL to uniform over G
 
 train:
   epochs_stage1: 6

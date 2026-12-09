@@ -127,6 +127,23 @@ def main(argv=None) -> int:
 
     from evidencekd.data.regions import load_region_sets
     rs_train = load_region_sets(os.path.join(derived, "regions_train.json"))
+
+    # Offline augmentation (spec 2026-12-09 §5.1): train only, qa_full only, off by default.
+    from evidencekd.data import augment as aug
+    aug_spec = aug.spec_from_config(cfg)
+    aug_path = os.path.join(derived, "augment_train.jsonl")
+    augmented: list = []
+    if aug_spec.any and cfg.data.mode == "qa_full":
+        augmented = aug.augment(train, images, aug_spec)
+        counts = aug.write_augmented(augmented, aug_path)
+        counts["original"] = len(train)
+        os.makedirs(cfg.paths.reports_dir, exist_ok=True)
+        with open(os.path.join(cfg.paths.reports_dir, "augment_summary.json"), "w", encoding="utf-8") as f:
+            json.dump(counts, f, indent=2)
+        print(f"[regions] augmentation: {counts}")
+    elif os.path.isfile(aug_path):
+        os.remove(aug_path)              # a stale file from an earlier run must not leak into training
+
     with open(os.path.join(derived, "labels_train.jsonl"), "w", encoding="utf-8") as f:
         n_with_target = 0
         for s in train:
@@ -138,7 +155,11 @@ def main(argv=None) -> int:
         for s in negs:
             lab = negative_labels(s.sample_id, s.type, s.gt_finding, images.get(s.image_id))
             f.write(json.dumps(lab.as_dict()) + "\n")
-    print(f"[regions] labels: {len(train)} positives ({n_with_target} with a target region) + {len(negs)} negatives")
+        for lab in aug.augment_labels(augmented, images, rs_train, anat, mode=cfg.data.mode,
+                                      iou_threshold=float(cfg.data.region_iou_threshold)):
+            f.write(json.dumps(lab.as_dict()) + "\n")
+    print(f"[regions] labels: {len(train)} positives ({n_with_target} with a target region) + {len(negs)} negatives"
+          f" + {len(augmented)} augmented")
     return 0
 
 

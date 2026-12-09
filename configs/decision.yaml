@@ -26,6 +26,25 @@ data:
   negatives_ratio: 0.5              # per released QA pair
   max_question_tokens: 32
 
+# Offline question augmentation, train only (spec 2026-12-09 §5.1, data/augment.py).
+# All off by default -> derived/ and training are exactly as before. Written by
+# build_regions into derived/augment_train.jsonl + labels_train.jsonl, counted in
+# reports/augment_summary.json. max_ratio = cap as a multiple of the released pairs.
+augment:
+  paraphrase:                       # T1: reword with the 'train' template family + synonyms
+    enabled: false
+    per_sample: 2
+    max_ratio: 2.0
+  qtype:                            # T2: same finding asked as another question type
+    enabled: false
+    max_ratio: 1.0
+  swap:                             # T3: ask about a class absent from the image -> No
+    enabled: false
+    max_ratio: 1.0
+  mismatch:                         # T5: same question on an image without the class -> No
+    enabled: false
+    max_ratio: 0.5
+
 text_encoder:
   # "simple": word embeddings + 2 Transformer layers trained from scratch
   #           (the questions are templated: 6 types x 14 findings).

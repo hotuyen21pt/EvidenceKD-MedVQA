@@ -93,7 +93,8 @@ def load_kd_r_cache(cache_dir: str | None) -> dict[str, dict]:
 class DecisionDataset:  # torch Dataset duck-type
     def __init__(self, samples: Sequence[VQASample], labels: dict[str, QALabels] | None,
                  region_sets: dict[str, RegionSet], dataset_dir: str, tokenizer, *,
-                 max_q_tokens: int = 32, kd_r: dict[str, dict] | None = None, hf_tokenizer=None):
+                 max_q_tokens: int = 32, kd_r: dict[str, dict] | None = None, hf_tokenizer=None,
+                 flip_p: float = 0.0, pair_p: float = 0.0, rng_seed: int = 0):
         self.samples = [s for s in samples if s.image_id in region_sets]
         self.labels = labels or {}
         self.region_sets = region_sets
@@ -102,28 +103,65 @@ class DecisionDataset:  # torch Dataset duck-type
         self.hf_tok = hf_tokenizer
         self.max_q = max_q_tokens
         self.kd_r = kd_r or {}
+        # T4 horizontal flip and consistency pairs (spec 2026-12-09 §5.1-5.2); train only, off by default.
+        # Draws use torch's RNG, which DataLoader seeds per worker from torch.manual_seed(train.seed).
+        self.flip_p = float(flip_p)
+        self.pair_p = float(pair_p)
+        self.rng_seed = int(rng_seed)
+        self.pairs: dict[str, list[int]] = {}
+        if self.pair_p > 0:
+            from evidencekd.data.augment import pair_index
+            self.pairs = pair_index(self.samples)
 
     def __len__(self):
         return len(self.samples)
 
     def __getitem__(self, i: int):
         import torch
+        flip = self.flip_p > 0 and float(torch.rand(1)) < self.flip_p
+        item = self._item(i, flip)
+        item["pair"] = None
+        partners = self.pairs.get(self.samples[i].sample_id) or []
+        if partners and self.pair_p > 0 and float(torch.rand(1)) < self.pair_p:
+            from evidencekd.data.augment import pair_kind
+            j = partners[int(torch.randint(len(partners), (1,)))]
+            same = self.samples[j].image_id == self.samples[i].image_id
+            pair = self._item(j, flip, image=item["image"] if same else None)
+            pair["kind"] = pair_kind(self.samples[i], self.samples[j])
+            item["pair"] = pair
+        return item
+
+    def _item(self, i: int, flip: bool = False, image=None):
+        import torch
         from PIL import Image
 
         s = self.samples[i]
         rs = self.region_sets[s.image_id]
-        img = Image.open(os.path.join(self.dataset_dir, s.image_path)).convert("RGB")
-        w, h = img.size
-        t = torch.frombuffer(bytearray(img.tobytes()), dtype=torch.uint8).view(h, w, 3).permute(2, 0, 1).float().div_(255.0)
+        if image is None:
+            img = Image.open(os.path.join(self.dataset_dir, s.image_path)).convert("RGB")
+            w, h = img.size
+            t = torch.frombuffer(bytearray(img.tobytes()), dtype=torch.uint8).view(h, w, 3).permute(2, 0, 1).float().div_(255.0)
+            if flip:
+                t = torch.flip(t, [2])
+        else:
+            t = image                      # already flipped when ``flip``
+            h, w = int(t.shape[1]), int(t.shape[2])
         fx, fy = w / max(rs.width, 1), h / max(rs.height, 1)
         finding = list(rs.finding_regions)
         anat = list(rs.anatomy_regions)
         regs = finding + anat
-        boxes = torch.tensor([[r.box.x_min * fx, r.box.y_min * fy, r.box.x_max * fx, r.box.y_max * fy] for r in regs],
-                             dtype=torch.float32).reshape(-1, 4)
+        xyxy = [(r.box.x_min * fx, r.box.y_min * fy, r.box.x_max * fx, r.box.y_max * fy) for r in regs]
+        anat_labels = [r.label for r in anat]
+        question = s.question
+        if flip:
+            from evidencekd.data.augment import FLIP_ANATOMY, flip_box, flip_question
+            xyxy = [flip_box(b, w) for b in xyxy]
+            anat_labels = [FLIP_ANATOMY.get(a, a) for a in anat_labels]
+            question = flip_question(question)
+        boxes = torch.tensor(xyxy, dtype=torch.float32).reshape(-1, 4)
         kinds = [KIND_FIND] * len(finding) + [KIND_ANAT] * len(anat)
         classes = [VQA_CLASSES.index(r.label) if r.label in VQA_CLASSES else CLASS_PAD for r in finding] + \
-                  [N_CLASSES + ANATOMY_IDS.index(r.label) for r in anat]
+                  [N_CLASSES + ANATOMY_IDS.index(a) for a in anat_labels]
         lab = self.labels.get(s.sample_id)
         n_f = len(finding)
         rel = torch.zeros(n_f)
@@ -137,12 +175,12 @@ class DecisionDataset:  # torch Dataset duck-type
             "sample_id": s.sample_id, "image_id": s.image_id, "image": t, "boxes": boxes,
             "kinds": torch.tensor(kinds, dtype=torch.long), "classes": torch.tensor(classes, dtype=torch.long),
             "n_finding": n_f, "region_ids": [r.id for r in finding],
-            "question": s.question, "q_ids": self.tok.encode(s.question, self.max_q) if self.tok else [],
+            "question": question, "q_ids": self.tok.encode(question, self.max_q) if self.tok else [],
             "rel": rel, "ptr": ptr,
             "qtype": lab.question_type if lab else IGNORE,
             "yes_no": lab.yes_no if lab else IGNORE,
             "findings": torch.tensor(lab.findings, dtype=torch.float32) if lab else torch.full((N_CLASSES,), -1.0),
-            "side": lab.side if lab else IGNORE, "count": lab.count if lab else IGNORE,
+            "side": _flip_side(lab.side, flip) if lab else IGNORE, "count": lab.count if lab else IGNORE,
             "asked": lab.asked_class if lab else (VQA_CLASSES.index(s.gt_finding) if s.gt_finding in VQA_CLASSES else IGNORE),
             "is_negative": bool(lab.is_negative) if lab else False,
         }
@@ -153,7 +191,29 @@ class DecisionDataset:  # torch Dataset duck-type
         return item
 
 
+def _flip_side(side: int, flip: bool) -> int:
+    if not flip or side == IGNORE:
+        return side
+    from evidencekd.data.augment import FLIP_SIDE
+    return FLIP_SIDE[side]
+
+
 def collate(batch):
+    """Batch of items; when any item carries a consistency ``pair``, adds the
+    partner batch as ``pair_*`` (rows without a partner repeat their own item
+    and are masked out by ``pair_mask``) and ``pair_kind`` (``None`` there)."""
+    import torch
+    out = _collate_items(batch)
+    pairs = [b.get("pair") for b in batch]
+    if any(p is not None for p in pairs):
+        partner = _collate_items([p if p is not None else b for p, b in zip(pairs, batch)])
+        out.update({f"pair_{k}": v for k, v in partner.items()})
+        out["pair_mask"] = torch.tensor([p is not None for p in pairs], dtype=torch.bool)
+        out["pair_kind"] = [p["kind"] if p is not None else None for p in pairs]
+    return out
+
+
+def _collate_items(batch):
     import torch
     B = len(batch)
     M = max(int(b["boxes"].shape[0]) for b in batch)
@@ -433,17 +493,22 @@ def compute_losses(model, out, batch, cfg, *, stage: int) -> dict:
 # ---------------------------------------------------------------------------
 # train / predict
 # ---------------------------------------------------------------------------
-def _datasets(cfg, *, split: str, tokenizer, labels, kd_r=None, include_negatives=False):
+def _datasets(cfg, *, split: str, tokenizer, labels, kd_r=None, include_negatives=False,
+              include_augmented=False, flip_p: float = 0.0, pair_p: float = 0.0):
     derived = cfg.paths.derived_dir
     samples = load_samples(cfg.paths.processed_dir, split)
     if include_negatives:
         samples = samples + load_negatives(os.path.join(derived, "negatives.jsonl"))
+    if include_augmented:
+        from evidencekd.data.augment import load_augmented
+        samples = samples + load_augmented(os.path.join(derived, "augment_train.jsonl"))
     rs_path = os.path.join(derived, f"regions_{split}.json")
     if split == "train" or not os.path.isfile(rs_path):
         rs_path = os.path.join(derived, "regions_train.json" if split == "train" else f"regions_{split}_annotation.json")
     region_sets = load_region_sets(rs_path)
     return DecisionDataset(samples, labels, region_sets, cfg.paths.dataset_dir, tokenizer,
-                           max_q_tokens=int(cfg.data.max_question_tokens), kd_r=kd_r)
+                           max_q_tokens=int(cfg.data.max_question_tokens), kd_r=kd_r,
+                           flip_p=flip_p, pair_p=pair_p, rng_seed=int(cfg.train.seed))
 
 
 def train(cfg, *, stage: int, output_dir: str, init: str | None, resume: str | None,
@@ -458,19 +523,31 @@ def train(cfg, *, stage: int, output_dir: str, init: str | None, resume: str | N
     labels = load_labels(os.path.join(derived, "labels_train.jsonl"))
     train_samples = load_samples(cfg.paths.processed_dir, "train")
     negs = load_negatives(os.path.join(derived, "negatives.jsonl")) if cfg.data.get("negatives", True) else []
+    from evidencekd.data.augment import load_augmented
+    augmented = load_augmented(os.path.join(derived, "augment_train.jsonl"))   # absent unless augment.* on
+    aug_cfg = cfg.get("augment") or {}
+    flip_p = float((aug_cfg.get("flip") or {}).get("p", 0.0)) if (aug_cfg.get("flip") or {}).get("enabled", False) else 0.0
+    pair_p = float((cfg.get("consistency") or {}).get("pair_p", 0.0))
     vocab_path = os.path.join(output_dir, "vocab.json")
     if os.path.isfile(vocab_path):
         tok = SimpleTokenizer.load(vocab_path)
     else:
-        tok = SimpleTokenizer.build([s.question for s in train_samples + negs])
+        from evidencekd.data.augment import flip_question
+        qs = [s.question for s in train_samples + negs + augmented]
+        tok = SimpleTokenizer.build(qs + ([flip_question(q) for q in qs] if flip_p > 0 else []))
         tok.save(vocab_path)
     kd_r = load_kd_r_cache(cfg.paths.get("kd_r_cache")) if stage >= 2 else {}
     if stage >= 2:
         print(f"[decision] KD-R cache: {len(kd_r)} samples with a target")
-    ds = _datasets(cfg, split="train", tokenizer=tok, labels=labels, kd_r=kd_r, include_negatives=bool(negs))
+    ds = _datasets(cfg, split="train", tokenizer=tok, labels=labels, kd_r=kd_r, include_negatives=bool(negs),
+                   include_augmented=bool(augmented), flip_p=flip_p, pair_p=pair_p)
     if limit:
         ds.samples = ds.samples[:limit]
-    print(f"[decision] stage {stage}: {len(ds)} training questions ({len(negs)} synthetic negatives)")
+        if ds.pairs:
+            from evidencekd.data.augment import pair_index
+            ds.pairs = pair_index(ds.samples)
+    print(f"[decision] stage {stage}: {len(ds)} training questions ({len(negs)} synthetic negatives, "
+          f"{len(augmented)} augmented; flip_p={flip_p}, pair_p={pair_p})")
     loader = DataLoader(ds, batch_size=int(cfg.train.batch_size), shuffle=True,
                         num_workers=int(cfg.train.num_workers), collate_fn=collate, drop_last=True)
 

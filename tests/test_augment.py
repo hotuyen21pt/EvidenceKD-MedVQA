@@ -152,3 +152,43 @@ def test_shipped_config_leaves_augmentation_off():
     on = spec_from_config(Config({"train": {"seed": 7}, "augment": {"paraphrase": {"enabled": True, "per_sample": 3},
                                                                     "mismatch": {"enabled": True, "max_ratio": 0.2}}}))
     assert (on.paraphrase, on.mismatch, on.qtype, on.seed, on.max_ratio["mismatch"]) == (3, True, False, 7, 0.2)
+
+
+# --------------------------------------------------------------------- T4 flip + pairs (Task 2)
+def test_flip_box_roundtrip():
+    from evidencekd.data.augment import flip_box
+    assert flip_box((10, 0, 30, 5), 100) == (70, 0, 90, 5)
+    assert flip_box(flip_box((12.5, 3, 40, 9), 256), 256) == (12.5, 3, 40, 9)
+
+
+def test_flip_question_swaps_words():
+    from evidencekd.data.augment import flip_question
+    assert flip_question("Left lung, right side") == "Right lung, left side"
+    assert flip_question("Is the bright spot on the LEFT?") == "Is the bright spot on the RIGHT?"
+    assert flip_question("Where is the Pleural effusion?") == "Where is the Pleural effusion?"
+
+
+def test_flip_side_keeps_bilateral():
+    from evidencekd.data.augment import FLIP_ANATOMY, FLIP_SIDE
+    from evidencekd.data.qa_labels import SIDES
+    from evidencekd.facts.geometry import A_LUNG_LEFT, A_LUNG_RIGHT
+    assert {SIDES[k]: SIDES[v] for k, v in FLIP_SIDE.items()} == {"left": "right", "right": "left", "bilateral": "bilateral"}
+    assert FLIP_ANATOMY == {A_LUNG_LEFT: A_LUNG_RIGHT, A_LUNG_RIGHT: A_LUNG_LEFT}
+
+
+def test_pair_index_links_siblings():
+    from evidencekd.data.augment import change_qtype, mismatch_image, images_without, pair_index, pair_kind, paraphrase, swap_disease
+    images = {"img": _rec(), "no": _rec("no", ("Cardiomegaly",))}
+    s = _sample()
+    para = paraphrase(s, 2, random.Random(0))
+    qt = change_qtype(s, images["img"])[:1]
+    mm = mismatch_image(s, images_without(images), random.Random(0))
+    sw = swap_disease(s, images["img"], random.Random(0))
+    samples = [s, *para, *qt, mm, *sw, _sample("other_0")]
+    idx = pair_index(samples)
+    ids = [x.sample_id for x in samples]
+    assert sorted(ids[j] for j in idx["img_0"]) == sorted([p.sample_id for p in para] + [qt[0].sample_id, mm.sample_id])
+    assert sorted(ids[j] for j in idx[para[0].sample_id]) == sorted(["img_0", para[1].sample_id, qt[0].sample_id])
+    assert [ids[j] for j in idx[mm.sample_id]] == ["img_0"]
+    assert idx[sw[0].sample_id] == [] and idx["other_0"] == []
+    assert pair_kind(s, para[0]) == "para" and pair_kind(para[0], qt[0]) == "qtype" and pair_kind(mm, s) == "mismatch"

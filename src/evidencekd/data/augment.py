@@ -27,12 +27,14 @@ import dataclasses
 import json
 import os
 import random
+import re
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
 from evidencekd.data.negatives import NEGATIVE_ANSWER
 from evidencekd.data.qa_labels import QALabels, labels_for, negative_labels
 from evidencekd.data.vindr_processed import ImageRecord, VQASample
+from evidencekd.facts.geometry import A_LUNG_LEFT, A_LUNG_RIGHT
 from evidencekd.labels import VQA_CLASSES, finding_in_text
 
 TECHS = ("para", "qtype", "swap", "mismatch")
@@ -318,3 +320,70 @@ def load_augmented(path: str) -> list[VQASample]:
         return []
     with open(path, encoding="utf-8") as f:
         return [_sample_from_dict(json.loads(line)) for line in f if line.strip()]
+
+
+# --------------------------------------------------------------------- T4 flip (on the fly, DecisionDataset)
+#: side label ids over ``qa_labels.SIDES = ("left", "right", "bilateral")``
+FLIP_SIDE: dict[int, int] = {0: 1, 1: 0, 2: 2}
+FLIP_ANATOMY: dict[str, str] = {A_LUNG_LEFT: A_LUNG_RIGHT, A_LUNG_RIGHT: A_LUNG_LEFT}
+_LR = re.compile(r"\b(left|right)\b", re.IGNORECASE)
+
+
+def flip_box(box: tuple[float, float, float, float], width: float) -> tuple[float, float, float, float]:
+    """Horizontal mirror of ``(x0, y0, x1, y1)`` in an image ``width`` wide."""
+    x0, y0, x1, y1 = box
+    return (width - x1, y0, width - x0, y1)
+
+
+def flip_question(text: str) -> str:
+    """Swap the whole words left/right, keeping their case ("bright" is untouched)."""
+    def swap(m: re.Match) -> str:
+        w = m.group(0)
+        new = "right" if w.lower() == "left" else "left"
+        if w.isupper():
+            return new.upper()
+        return new.capitalize() if w[0].isupper() else new
+    return _LR.sub(swap, text)
+
+
+# --------------------------------------------------------------------- consistency pairs (C1-C3)
+_SIBLING_TAGS = ("aug_para", "aug_qtype")
+
+
+def _base_id(sample_id: str) -> str:
+    return sample_id.split("#", 1)[0]
+
+
+def pair_kind(a: VQASample, b: VQASample) -> str:
+    """``"mismatch"`` (C3), ``"qtype"`` (C2) or ``"para"`` (C1) for two linked samples."""
+    tags = {a.repair_method, b.repair_method}
+    if "aug_mismatch" in tags:
+        return "mismatch"
+    if "aug_qtype" in tags:
+        return "qtype"
+    return "para"
+
+
+def pair_index(samples: Sequence[VQASample]) -> dict[str, list[int]]:
+    """``{sample_id: [indices of linked samples]}``.
+
+    Original, paraphrases and question-type variants of one released pair are
+    mutual siblings (same image, same finding). A mismatch is linked to its
+    original only. Swaps and synthetic negatives have no partner.
+    """
+    groups: dict[str, list[int]] = {}
+    pos = {s.sample_id: i for i, s in enumerate(samples)}
+    for i, s in enumerate(samples):
+        if s.repair_method in _SIBLING_TAGS or not s.repair_method.startswith(("aug_", "synthetic")):
+            groups.setdefault(_base_id(s.sample_id), []).append(i)
+    out: dict[str, list[int]] = {s.sample_id: [] for s in samples}
+    for members in groups.values():
+        for i in members:
+            out[samples[i].sample_id] = [j for j in members if j != i]
+    for i, s in enumerate(samples):
+        if s.repair_method == "aug_mismatch" and s.reason.startswith("pair_of:"):
+            j = pos.get(s.reason[len("pair_of:"):])
+            if j is not None:
+                out[s.sample_id] = [j]
+                out[samples[j].sample_id].append(i)
+    return out

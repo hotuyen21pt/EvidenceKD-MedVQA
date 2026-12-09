@@ -44,6 +44,14 @@ augment:
   mismatch:                         # T5: same question on an image without the class -> No
     enabled: false
     max_ratio: 0.5
+  flip:                             # T4: on the fly in DecisionDataset (image, boxes, lungs, side, left/right words)
+    enabled: false
+    p: 0.5
+
+# Consistency pairs (spec §5.2): with prob pair_p a training item carries a linked
+# question (paraphrase / other type / mismatched image) for the C1-C3 losses.
+consistency:
+  pair_p: 0.0
 
 text_encoder:
   # "simple": word embeddings + 2 Transformer layers trained from scratch

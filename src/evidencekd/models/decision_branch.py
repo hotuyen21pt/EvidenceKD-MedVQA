@@ -717,22 +717,35 @@ def load_for_inference(cfg, checkpoint: str):
 
 
 def predict(cfg, *, checkpoint: str, split: str, out_path: str, batch_size: int = 16,
-            regions_path: str | None = None, limit: int | None = None) -> str:
+            regions_path: str | None = None, limit: int | None = None, samples_path: str | None = None,
+            flip: bool = False, no_class_emb: bool = False, dump_attention: bool = False) -> str:
+    """Raw decision-head outputs, one JSON line per question.
+
+    ``samples_path``: read the questions from that JSONL (e.g. derived/trust_test.jsonl)
+    instead of the split; ``flip``: mirror every image (T4 / Flip-equiv);
+    ``no_class_emb``: every finding region's class embedding -> PAD (Shortcut gap);
+    ``dump_attention``: add ``attn`` = question-token x finding-region q->r weights.
+    """
     import torch
     from torch.utils.data import DataLoader
 
     model, tok, dev = load_for_inference(cfg, checkpoint)
-    samples = load_samples(cfg.paths.processed_dir, split)
+    model.no_class_emb = bool(no_class_emb)
+    if samples_path:
+        from evidencekd.data.augment import load_augmented
+        samples = load_augmented(samples_path)
+    else:
+        samples = load_samples(cfg.paths.processed_dir, split)
     if limit:
         samples = samples[:limit]
-    if split == "val":
+    if split == "val" and not samples_path:
         # synthetic "No" questions on the tune images, for pipeline --tune's Yes/No
         # threshold; run_split iterates the released samples, so they never reach a table
         samples = samples + load_negatives(os.path.join(cfg.paths.derived_dir, "negatives_tune.jsonl"))
     rs_path = regions_path or os.path.join(cfg.paths.derived_dir, f"regions_{split}.json")
     region_sets = load_region_sets(rs_path)
     ds = DecisionDataset(samples, None, region_sets, cfg.paths.dataset_dir, tok,
-                         max_q_tokens=int(cfg.data.max_question_tokens))
+                         max_q_tokens=int(cfg.data.max_question_tokens), flip_p=1.0 if flip else 0.0)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=int(cfg.train.get("num_workers", 2)),
                         collate_fn=collate)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
@@ -760,6 +773,12 @@ def predict(cfg, *, checkpoint: str, split: str, out_path: str, batch_size: int 
                        "count_probs": [round(float(x), 4) for x in count[i]],
                        "relevance": [round(float(x), 4) for x in rel[i][:nf]],
                        "pointer": [round(float(x), 4) for x in ptr[i][:nf]] + [round(float(ptr[i][-1]), 4)]}
+                if flip or no_class_emb:
+                    row["probe"] = {"flip": bool(flip), "no_class_emb": bool(no_class_emb)}
+                if dump_attention and out.get("attn_q2r") is not None:
+                    nq = int(out["q_mask"][i].sum())
+                    a = out["attn_q2r"][i, :nq, 1:1 + nf].float().cpu()
+                    row["attn"] = [[round(float(x), 4) for x in tokrow] for tokrow in a]
                 f.write(json.dumps(row) + "\n"); n += 1
     print(f"[decision] {n} questions -> {out_path} ({(time.time() - t0) / max(n, 1):.3f} s/question)")
     return out_path
@@ -785,6 +804,11 @@ def main(argv=None) -> int:
     p.add_argument("--out", default=None)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--samples", default=None, help="questions from this JSONL instead of the split "
+                                                   "(e.g. derived/trust_test.jsonl); regions still from --split")
+    p.add_argument("--flip", action="store_true", help="mirror every image (Flip-equiv probe)")
+    p.add_argument("--no-class-emb", action="store_true", help="hide region class embeddings (Shortcut gap probe)")
+    p.add_argument("--dump-attention", action="store_true", help="add question x region attention to each row")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     if args.cmd == "train":
@@ -794,7 +818,9 @@ def main(argv=None) -> int:
     else:
         out = args.out or os.path.join(cfg.paths.output_dir, f"decision_{args.split}.jsonl")
         predict(cfg, checkpoint=args.checkpoint, split=args.split, out_path=out,
-                batch_size=args.batch_size, regions_path=args.regions, limit=args.limit)
+                batch_size=args.batch_size, regions_path=args.regions, limit=args.limit,
+                samples_path=args.samples, flip=args.flip, no_class_emb=args.no_class_emb,
+                dump_attention=args.dump_attention)
     return 0
 
 

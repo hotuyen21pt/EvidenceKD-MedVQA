@@ -156,3 +156,33 @@ def test_pair_losses_para_and_mismatch(tmp_path):
     losses = compute_losses(model, model(batch), batch, cfg, stage=1)
     assert {"cons_image"} <= set(losses) and torch.isfinite(losses["total"])
     losses["total"].backward()
+
+
+# --------------------------------------------------------------------- Task 4: predict probes
+def test_predict_trust_probes(tmp_path):
+    import json
+    from evidencekd.data.regions import save_region_sets
+    from evidencekd.models.decision_branch import build_model, predict
+    from evidencekd.utils.config import Config
+    DS, samples, labels, rs, root, tok = _setup(tmp_path)
+    cfg = _tiny_cfg()
+    cfg["paths"] = {"derived_dir": str(tmp_path), "dataset_dir": root, "processed_dir": str(tmp_path),
+                    "detector_checkpoint": ""}
+    cfg["data"] = {"max_question_tokens": 16}
+    cfg["train"] = {"num_workers": 0}
+    cfg = Config(cfg)
+    model = build_model(cfg, vocab_size=len(tok), detector_ckpt=None)
+    torch.save({"model": model.state_dict(), "vocab": tok.vocab}, tmp_path / "ckpt.pt")
+    save_region_sets(rs.values(), str(tmp_path / "regions_test.json"))
+    trust = tmp_path / "trust.jsonl"
+    trust.write_text(json.dumps({**samples[0].__dict__, "sample_id": "img_0#tF0", "variant": "F"}) + "\n", encoding="utf-8")
+    rows = {}
+    for name, kw in {"plain": {}, "flip": {"flip": True}, "noemb": {"no_class_emb": True},
+                     "attn": {"dump_attention": True}}.items():
+        out = predict(cfg, checkpoint=str(tmp_path / "ckpt.pt"), split="test", out_path=str(tmp_path / f"{name}.jsonl"),
+                      batch_size=1, samples_path=str(trust), **kw)
+        rows[name] = json.loads(open(out, encoding="utf-8").readline())
+    assert rows["plain"]["sample_id"] == "img_0#tF0" and "probe" not in rows["plain"]
+    assert rows["flip"]["probe"]["flip"] and rows["noemb"]["probe"]["no_class_emb"]
+    assert rows["noemb"]["finding_probs"] != rows["plain"]["finding_probs"]
+    assert len(rows["attn"]["attn"][0]) == rows["attn"]["region_ids"].__len__()

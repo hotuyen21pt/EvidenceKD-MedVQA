@@ -374,7 +374,7 @@ Mục này gồm bốn loss và một kỹ thuật train. Chúng dạy student t
 
 | Ký hiệu | Nghĩa |
 |---|---|
-| $\pi = \mathrm{softmax}(\text{ptr\_logits})$ | phân bố pointer trên $M_f$ vùng bệnh, cộng ô cuối $\pi_\varnothing$ = NO_SUPPORT (không chỉ vùng nào) |
+| $\pi = \mathrm{softmax}(\mathtt{ptr\_logits})$ | phân bố pointer trên $M_f$ vùng bệnh, cộng ô cuối $\pi_\varnothing$ = NO_SUPPORT (không chỉ vùng nào) |
 | $p_{\text{yes}} = \mathrm{softmax}(\text{yn})_1$ | xác suất trả lời Yes |
 | $f_X$ | logit của đầu ra finding cho bệnh được hỏi $X$ |
 | $y(q, I) = \text{yn}_1 - \text{yn}_0$ | "logit yes" của câu $q$ trên ảnh $I$ |

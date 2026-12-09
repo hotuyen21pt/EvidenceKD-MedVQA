@@ -133,3 +133,18 @@ def test_write_and_render(world, tmp_path):
     from evidencekd.eval.trust import trust_metrics
     md = render_markdown(trust_metrics(rows, _oracle(rows, regions), {}, regions, THR), "oracle")
     assert "Blind rate" in md and "oracle" in md
+
+
+def test_x_probe_uses_the_released_wording(world):
+    """Review fix: X rows must not reuse a T2 training template (that would favour +T2)."""
+    from evidencekd.data.augment import PARAPHRASES
+    from evidencekd.eval.trust import RELEASED_WORDING, build_trust_sets
+    test, images, _ = world
+    rows = [r for r in build_trust_sets(test, images, seed=0) if r["variant"] == "X" and r["asked"]]
+    assert rows
+    train_strings = {t.format(finding=r["asked"]) for r in rows for ts in PARAPHRASES["train"].values() for t in ts}
+    for r in rows:
+        assert r["question"] == RELEASED_WORDING[r["type"]].format(finding=r["asked"])
+        assert r["question"] not in train_strings
+    assert RELEASED_WORDING["Is_there"] == "Does this X-ray show {finding}?"
+    assert RELEASED_WORDING["Where"] == "Where is the {finding}?"

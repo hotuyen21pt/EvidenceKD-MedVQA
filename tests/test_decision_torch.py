@@ -186,3 +186,65 @@ def test_predict_trust_probes(tmp_path):
     assert rows["flip"]["probe"]["flip"] and rows["noemb"]["probe"]["no_class_emb"]
     assert rows["noemb"]["finding_probs"] != rows["plain"]["finding_probs"]
     assert len(rows["attn"]["attn"][0]) == rows["attn"]["region_ids"].__len__()
+
+
+# --------------------------------------------------------------------- review fixes
+def test_faith_target_ignores_class_dropout(tmp_path):
+    """Stage-2 counterfactual must compare like with like: the masked forwards reuse the
+    base region tokens, so AT2's random class drop cannot leak into the faith target."""
+    from evidencekd.data.boxes import Box
+    from evidencekd.data.regions import KIND_FINDING, Region
+    from evidencekd.models.decision_branch import build_model, collate, compute_losses
+    DS, samples, labels, rs, root, tok = _setup(tmp_path)
+    extra = Region("R02", KIND_FINDING, "Cardiomegaly", Box(10, 2, 20, 12, class_name="Cardiomegaly"))
+    rs["img"] = rs["img"].__class__("img", 32, 16, "annotation", (rs["img"].regions[0], extra, rs["img"].regions[1]))
+    batch = collate([DS(samples, labels, rs, root, tok)[0]])
+    cfg = _tiny_cfg()
+    cfg["model"]["class_emb_drop"] = 0.5
+    model = build_model(cfg, vocab_size=len(tok), detector_ckpt=None).train()
+    torch.manual_seed(0)
+    out = model(batch)
+    vals = []
+    for seed in (1, 2, 3):
+        torch.manual_seed(seed)
+        vals.append(float(compute_losses(model, out, batch, cfg, stage=2)["faith"]))
+    assert max(vals) - min(vals) < 1e-6, vals
+
+
+def _train_world(tmp_path):
+    import json
+    from evidencekd.data.regions import save_region_sets
+    from evidencekd.utils.config import Config
+    DS, samples, labels, rs, root, tok = _setup(tmp_path)
+    proc = tmp_path / "proc"; proc.mkdir()
+    der = tmp_path / "der"; der.mkdir()
+    s0 = samples[0]
+    rows = [{**s0.__dict__, "sample_id": f"img_{i}", "split": "train"} for i in range(4)]
+    (proc / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    lab = labels[s0.sample_id]
+    (der / "labels_train.jsonl").write_text("".join(json.dumps({**lab.as_dict(), "sample_id": r["sample_id"]}) + "\n"
+                                                    for r in rows), encoding="utf-8")
+    save_region_sets(rs.values(), str(der / "regions_train.json"))
+    cfg = _tiny_cfg()
+    cfg["paths"] = {"processed_dir": str(proc), "derived_dir": str(der), "dataset_dir": root, "detector_checkpoint": ""}
+    cfg["data"] = {"mode": "qa_full", "max_question_tokens": 16, "negatives": False}
+    cfg["train"] = {"seed": 0, "batch_size": 2, "num_workers": 0, "lr": 1e-3, "weight_decay": 0.0, "warmup_steps": 1,
+                    "epochs_stage1": 1, "amp": False, "log_every": 100, "ckpt_every_steps": 1, "keep_checkpoints": 1}
+    return Config(cfg)
+
+
+def test_train_resumes_mid_epoch_and_keeps_one_checkpoint(tmp_path):
+    """Review fix: an ablation row killed mid-epoch must resume from its last step, and
+    per-step checkpoints must not pile up on Kaggle's disk."""
+    import os
+    from evidencekd.models.decision_branch import train
+    cfg = _train_world(tmp_path)
+    out = tmp_path / "run"
+    train(cfg, stage=1, output_dir=str(out), init=None, resume="auto", epochs=None, max_steps=1)
+    cks = sorted(f for f in os.listdir(out) if f.startswith("checkpoint-s1-"))
+    assert len(cks) == 1
+    st = torch.load(out / cks[0], map_location="cpu")
+    assert st["step"] == 1 and st["epoch_done"] is False
+    train(cfg, stage=1, output_dir=str(out), init=None, resume="auto", epochs=None, max_steps=3)
+    cks = sorted(f for f in os.listdir(out) if f.startswith("checkpoint-s1-"))
+    assert len(cks) == 1 and torch.load(out / cks[0], map_location="cpu")["step"] == 3

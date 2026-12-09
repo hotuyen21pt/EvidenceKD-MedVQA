@@ -42,6 +42,10 @@ BOX_IOU = 0.3
 N_PARAPHRASES = 3
 X_TYPES = ("Is_there", "Where", "Which")
 WHAT_QUESTION = "What abnormality is visible in this chest X-ray?"
+#: X probes use the release's own wording (the most common form per type in data_v1),
+#: which every ablation row trained on; a T2 template here would favour the +T2 rows.
+RELEASED_WORDING = {"Is_there": "Does this X-ray show {finding}?", "Where": "Where is the {finding}?",
+                    "Which": "Which side shows the abnormality?"}
 METRICS = ("acc_p", "cons_p", "cons_x", "blind_rate", "box_answer_agree", "flip_equiv")
 LABELS = {"acc_p": "Acc-P", "cons_p": "Cons-P", "cons_x": "Cons-X", "blind_rate": "Blind rate (lower = better)",
           "box_answer_agree": "Box-answer agree", "flip_equiv": "Flip-equiv", "shortcut_gap": "Shortcut gap",
@@ -95,7 +99,7 @@ def build_trust_sets(test: Sequence[VQASample], images: Mapping[str, ImageRecord
             boxes = _boxes_of(rec, cls)
             ci = VQA_CLASSES.index(cls)
             for qt in X_TYPES:
-                q = PARAPHRASES["train"][qt][0].format(finding=cls)
+                q = RELEASED_WORDING[qt].format(finding=cls)
                 rows.append(_row(blank(q, qt, cls, boxes[0]), sid=f"{image_id}#tX{ci}{qt}",
                                  group=f"X:{image_id}:{cls}", variant="X", expect_yes=True, asked=cls,
                                  gt_boxes=boxes))

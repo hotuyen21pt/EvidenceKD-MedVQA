@@ -139,3 +139,22 @@ def test_trust_preset_matches_full_variant():
     base = load_config(os.path.join(root, "configs", "decision.yaml")).to_dict()
     preset = load_config(os.path.join(root, "configs", "decision_trust.yaml")).to_dict()
     assert preset == merge(base, variant_overrides("full"))
+
+
+def test_smoke_limit_scales_the_default_steps_and_prunes_checkpoints(tmp_path, monkeypatch):
+    """Review fix: --limit without --steps must not train thousands of steps on 64 questions."""
+    import subprocess
+    from evidencekd.eval import ablation
+    from evidencekd.utils.config import load_config
+    cfg = _base_config(tmp_path)
+    seen = []
+    fake = _FakeCLI(stop_at=("evidencekd.models.decision_branch", "--split"))   # stop after train
+    def spy(cmd, timeout=None):
+        seen.append(cmd)
+        return fake(cmd, timeout)
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert ablation.run(cfg, "base", steps=None, limit=64) == 124
+    train = next(c for c in seen if "train" in c)
+    assert train[train.index("--max-steps") + 1] == str(ablation.default_steps(64, 4))
+    vcfg = load_config(str(tmp_path / "outputs" / "ablation" / "base" / "config.yaml"))
+    assert int(vcfg["train"]["keep_checkpoints"]) == 1 and int(vcfg["train"]["ckpt_every_steps"]) > 0

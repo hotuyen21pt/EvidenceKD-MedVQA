@@ -58,6 +58,7 @@ EXTRA = {"full+KD-R": "full"}
 STEPS = ("augment", "train", "predict_val", "tune", "predict_test", "pipeline", "vindr",
          "predict_trust", "predict_trust_flip", "predict_trust_noclass", "trust")
 TAG = "abl"
+CKPT_EVERY_STEPS = 250
 
 
 def merge(base: dict, over: dict) -> dict:
@@ -200,6 +201,8 @@ def run(config: str, variant: str, *, steps: int | None, limit: int | None = Non
     if not todo:
         print(f"[ablation] {variant}: report exists, skipped")
         return 0
+    if steps is None and limit:
+        steps = default_steps(limit, int(base.train.batch_size))      # SMOKE: 3 epochs of the limited set
     if steps is None:
         from evidencekd.data.vindr_processed import load_samples
         n = len(load_samples(base.paths.processed_dir, "train"))
@@ -208,8 +211,10 @@ def run(config: str, variant: str, *, steps: int | None, limit: int | None = Non
             with open(neg, encoding="utf-8") as f:
                 n += sum(1 for _ in f)
         steps = default_steps(n, int(base.train.batch_size))
+    # a row can be killed mid-epoch by the session clock: checkpoint by steps, keep only the newest
     over = merge(variant_overrides(variant),
-                 {"paths": {"derived_dir": vderived, "output_dir": out_dir, "reports_dir": vreports}})
+                 {"paths": {"derived_dir": vderived, "output_dir": out_dir, "reports_dir": vreports},
+                  "train": {"ckpt_every_steps": CKPT_EVERY_STEPS, "keep_checkpoints": 1}})
     cfg = Config(merge(base.to_dict(), over))
     os.makedirs(out_dir, exist_ok=True)
     vcfg = os.path.join(out_dir, "config.yaml")

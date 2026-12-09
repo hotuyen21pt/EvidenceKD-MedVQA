@@ -493,7 +493,10 @@ def compute_losses(model, out, batch, cfg, *, stage: int) -> dict:
                 dmask = torch.zeros(B, 1 + batch["rmask"].shape[1], dtype=torch.bool, device=dev)
                 dmask[:, 1 + j] = fmask[:, j]
                 with torch.no_grad():
-                    o2 = model(batch, drop_region=dmask)
+                    # with AT2 on, a fresh forward would also redraw which class embeddings are
+                    # hidden; reuse the base tokens so only region j differs (review fix)
+                    reuse = {"tokens": out["tokens"]} if getattr(model, "class_emb_drop", 0.0) > 0 else {}
+                    o2 = model(batch, drop_region=dmask, **reuse)
                     masked = o2["finding_logits"].gather(1, asked.clamp(min=0)[:, None]).squeeze(1)
                 drops[:, j] = (F.logsigmoid(base) - F.logsigmoid(masked)).clamp(min=0) * fmask[:, j]
             cf = torch.cat([drops, torch.zeros(B, 1, device=dev)], 1)
@@ -666,13 +669,30 @@ def train(cfg, *, stage: int, output_dir: str, init: str | None, resume: str | N
     if ck:
         st = torch.load(ck, map_location="cpu")
         model.load_state_dict(st["model"]); opt.load_state_dict(st["optimizer"]); sched.load_state_dict(st["scheduler"])
-        start_epoch, step = int(st["epoch"]) + 1, int(st["step"])
+        # a step checkpoint (epoch_done False) re-enters its epoch; the step count carries on
+        start_epoch = int(st["epoch"]) + (1 if st.get("epoch_done", True) else 0)
+        step = int(st["step"])
         print(f"[decision] resumed from {ck}")
 
     log_path = os.path.join(output_dir, f"train_log_stage{stage}.jsonl")
-    t0 = time.time(); done = False
+    ckpt_every = int(cfg.train.get("ckpt_every_steps", 0))     # 0 = only at the end of an epoch
+    keep = int(cfg.train.get("keep_checkpoints", 0))           # 0 = keep every checkpoint
+
+    def save_ckpt(epoch_i: int, epoch_done: bool) -> None:
+        torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "scheduler": sched.state_dict(),
+                    "epoch": epoch_i, "step": step, "stage": stage, "config": cfg.to_dict(), "epoch_done": epoch_done},
+                   os.path.join(output_dir, f"checkpoint-s{stage}-{epoch_i}.pt"))
+        if keep > 0:
+            old = sorted((f for f in os.listdir(output_dir) if re.fullmatch(rf"checkpoint-s{stage}-\d+\.pt", f)),
+                         key=lambda f: int(f.split("-")[-1][:-3]))
+            for f in old[:-keep]:
+                os.remove(os.path.join(output_dir, f))
+
+    t0 = time.time(); done = 0 < max_steps <= step      # resumed past the budget: nothing left to train
     epoch = start_epoch - 1
     for epoch in range(start_epoch, n_epochs):
+        if done:
+            break
         model.train()
         agg: dict[str, float] = {}; n = 0
         for batch in loader:
@@ -699,9 +719,9 @@ def train(cfg, *, stage: int, output_dir: str, init: str | None, resume: str | N
                 agg, n = {}, 0
             if 0 < max_steps <= step:
                 done = True; break
-        torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "scheduler": sched.state_dict(),
-                    "epoch": epoch, "step": step, "stage": stage, "config": cfg.to_dict()},
-                   os.path.join(output_dir, f"checkpoint-s{stage}-{epoch}.pt"))
+            if ckpt_every > 0 and step % ckpt_every == 0:
+                save_ckpt(epoch, False)
+        save_ckpt(epoch, not done)
         print(f"[decision] saved checkpoint-s{stage}-{epoch}.pt")
         if done:
             break

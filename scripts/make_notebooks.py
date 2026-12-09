@@ -166,6 +166,9 @@ REQUIRE_ANATOMY = True         # spec: QA+Full dùng phân đoạn phổi/tim th
 KD_R_REQUIRE_SENSITIVE = True  # spec §8 "Trước KD-R": teacher không nhạy với che vùng -> bỏ KD-R
 RUN_NO_KD_CONTROL = True       # Bảng E dòng "Không KD": giai đoạn 2 cùng lịch, lambda_kd_r = 0
 REGION_SCORE_THRESHOLD = None  # ngưỡng score vùng đề xuất val/test (None = config, 0.1); B7 vẫn dùng 0.3
+RUN_ABLATION = False           # bảng ablation trustworthy (15 dòng stage 1 + "full+KD-R"); chạy nhiều phiên được
+ABLATION_STEPS = None          # None = số bước của 3 epoch trên tập gốc; mọi dòng cùng số bước
+ABLATION_VARIANTS = None       # None = tất cả; ví dụ ["base", "full"] để chạy thử (SMOKE = 64)
 OFFLINE = None
 EPOCHS = None
 """ + nc.FINDERS + nc.CODE_CHECK + nc.FULL_NEEDS + nc.RESOLVE
@@ -199,7 +202,9 @@ def build_full() -> dict:
         nc.code(nc.timed(nc.FULL_BASELINES)),
         nc.md("## 9. Suy luận Proposed-S và chấm: Bảng A–C, F (spec) + Bảng 4–6 (VinDr) + faithfulness"),
         nc.code(nc.timed(nc.FULL_EVAL)),
-        nc.md("## 10. Lưu output để resume / tải về"),
+        nc.md("## 10. Trustworthy — bộ test P/X/N/F và bảng ablation từng kỹ thuật / kết hợp (spec 2026-12-09)"),
+        nc.code(nc.timed(nc.FULL_TRUST)),
+        nc.md("## 11. Lưu output để resume / tải về"),
         nc.code(nc.FULL_SAVE),
     ])
 

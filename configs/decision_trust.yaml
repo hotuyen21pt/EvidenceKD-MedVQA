@@ -1,0 +1,107 @@
+# Preset 'full' of the trustworthy-consistency ablation (spec 2026-12-09 §5.4):
+# configs/decision.yaml with every augmentation (T1-T5), consistency loss (C1-C3)
+# and attention technique (AT1-AT2) switched on. Same values as
+# evidencekd.eval.ablation.variant_overrides('full'); tests/test_ablation.py checks they agree.
+# Stages 1-2 — the decision branch (design §6, §7.1, §7.3, §7.4).
+# All values are configured choices, untuned. Thresholds are chosen on the
+# `tune` split (val minus test) and recorded in reports/thresholds.json.
+
+paths:
+  dataset_dir: ../VinDR-CXR-VQA/dataset
+  processed_dir: data/processed
+  derived_dir: derived              # regions_{split}.json, anatomy.json, background.json, negatives.jsonl
+  output_dir: outputs
+  reports_dir: reports
+  detector_checkpoint: outputs/detector/detector.pt     # stage 0 (frozen backbone + proposals)
+  kd_r_cache: cache/kd_r                                # teacher targets (stage 2)
+
+data:
+  mode: qa_full                     # qa_full | qa_only  (design §12.12: v1 trains qa_full)
+  max_regions: 8                    # finding regions per image (+ up to 4 anatomy)
+  region_iou_threshold: 0.5         # region answers the question when IoU >= this with gt_location_fixed
+  # Inference regions (val/test) = detector boxes with score >= this. Separate from
+  # B7's threshold (configs/detector.yaml eval.score_threshold = 0.3): here a box is
+  # only a candidate the pointer chooses from, so it can be lower. Detections are
+  # saved down to model.box_score_thresh (0.05), so anything >= 0.05 works.
+  # Training regions come from the annotations and do not depend on it.
+  region_score_threshold: 0.1
+  use_anatomy: true
+  negatives: true                   # synthetic "No" questions (derived/negatives.jsonl), qa_full only
+  negatives_ratio: 0.5              # per released QA pair
+  max_question_tokens: 32
+
+# Offline question augmentation, train only (spec 2026-12-09 §5.1, data/augment.py).
+# All off by default -> derived/ and training are exactly as before. Written by
+# build_regions into derived/augment_train.jsonl + labels_train.jsonl, counted in
+# reports/augment_summary.json. max_ratio = cap as a multiple of the released pairs.
+augment:
+  paraphrase:                       # T1: reword with the 'train' template family + synonyms
+    enabled: true
+    per_sample: 2
+    max_ratio: 2.0
+  qtype:                            # T2: same finding asked as another question type
+    enabled: true
+    max_ratio: 1.0
+  swap:                             # T3: ask about a class absent from the image -> No
+    enabled: true
+    max_ratio: 1.0
+  mismatch:                         # T5: same question on an image without the class -> No
+    enabled: true
+    max_ratio: 0.5
+  flip:                             # T4: on the fly in DecisionDataset (image, boxes, lungs, side, left/right words)
+    enabled: true
+    p: 0.5
+
+# Consistency pairs (spec §5.2): with prob pair_p a training item carries a linked
+# question (paraphrase / other type / mismatched image) for the C1-C3 losses.
+consistency:
+  pair_p: 0.5
+  margin: 2.0                       # C3 hinge margin on the yes-logit difference
+
+text_encoder:
+  # "simple": word embeddings + 2 Transformer layers trained from scratch
+  #           (the questions are templated: 6 types x 14 findings).
+  # "hf":     a HuggingFace encoder directory attached offline, e.g. CXR-BERT
+  #           microsoft/BiomedVLP-CXR-BERT-specialized (MSR research licence).
+  kind: simple
+  hf_path: ""
+  freeze_hf: true
+
+model:
+  d: 256
+  roi_output: 7
+  expand_ratio: 1.5
+  fusion_layers: 2
+  evidence_layers: 2
+  heads: 8
+  dropout: 0.1
+  pointer_top_k: 3
+  pointer_min_probability: 0.05
+  class_emb_drop: 0.5           # AT2: train-time prob. of replacing a finding region's class embedding by PAD
+
+loss:
+  lambda_rel: 1.0
+  lambda_align: 1.0
+  lambda_answer: 1.0
+  lambda_pointer: 1.0
+  lambda_kd_r: 1.0          # stage 2
+  lambda_faith: 0.5         # stage 2, counterfactual on region tokens
+  align_tau: 0.07
+  kd_r_tau: 1.0
+  # trustworthy consistency (spec 2026-12-09 §5.2-5.3); 0 = off
+  lambda_cons_para: 0.5     # C1: JS between paraphrase / other-type pairs (needs consistency.pair_p > 0)
+  lambda_cons_cross: 0.5    # C2: P(yes) ~ sigmoid(finding[X]) ~ 1 - pi_null, no pointer mass off class X
+  lambda_cons_image: 0.5    # C3: yes(I with X) - yes(J without X) >= margin (needs augment.mismatch + pair_p)
+  lambda_attn: 0.2          # AT1: question->region attention KL to uniform over G
+
+train:
+  epochs_stage1: 6
+  epochs_stage2: 4
+  batch_size: 16
+  lr: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 300
+  amp: true
+  num_workers: 2
+  seed: 42
+  log_every: 50

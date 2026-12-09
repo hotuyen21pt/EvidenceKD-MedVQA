@@ -365,6 +365,29 @@ $$\lambda_{\text{rel}} = \lambda_{\text{align}} = \lambda_{\text{ans}} = \lambda
 
 Stage 1 tắt hai số hạng cuối. **Tất cả đều là lựa chọn cấu hình, chưa tune.**
 
+### 6.10 Ràng buộc nhất quán và attention (trustworthy, spec 2026-12-09)
+`src/evidencekd/kd/consistency.py` · `decision_branch.py:_trust_losses` · `configs/decision.yaml:loss, consistency`
+
+Ký hiệu: $\pi = \mathrm{softmax}(\text{ptr\_logits}) \in \Delta^{M_f+1}$ (ô cuối là NO_SUPPORT), $p_{\text{yes}} = \mathrm{softmax}(\text{yn})_1$, $f_X$ = logit finding của bệnh được hỏi $X$, $y(\cdot) = \text{yn}_1 - \text{yn}_0$.
+
+**C1 — diễn đạt lại / khác loại cùng bệnh** (cặp $q, q'$ cùng ảnh):
+$$\mathcal L_{\text{C1}} = \mathrm{JS}\big(\pi(q)\,\|\,\pi(q')\big) + \mathrm{JS}\big(p_{\text{yn}}(q)\,\|\,p_{\text{yn}}(q')\big),\qquad
+\mathrm{JS}(P\|Q) = \tfrac12\mathrm{KL}(P\|M) + \tfrac12\mathrm{KL}(Q\|M),\ M = \tfrac{P+Q}{2}$$
+
+**C2 — chéo đầu ra + khớp hộp–đáp án** (mọi câu có bệnh được hỏi):
+$$\mathcal L_{\text{C2}} = \big|p_{\text{yes}} - \sigma(f_X)\big| + \big|p_{\text{yes}} - (1-\pi_{\varnothing})\big| + \sum_{j:\ \text{class}_j \ne X} \pi_j$$
+
+**C3 — phụ thuộc ảnh** (cùng câu, ảnh $I$ có $X$, ảnh $J$ không có $X$, từ T5):
+$$\mathcal L_{\text{C3}} = \max\big(0,\ m - (y(q, I) - y(q, J))\big),\qquad m = 2$$
+
+**AT1 — attention chữ→vùng về vùng đích** ($a_j$ = trọng số $q\!\to\!r$ của khối fusion cuối, trung bình head và token câu hỏi, chuẩn hoá lại trên vùng bệnh hợp lệ; $u$ = phân bố đều trên $G_c$; câu âm bỏ qua):
+$$\mathcal L_{\text{AT1}} = \mathrm{KL}(u\,\|\,a) = \sum_{j \in G_c} \tfrac{1}{|G_c|}\Big(\log\tfrac{1}{|G_c|} - \log a_j\Big)$$
+
+**AT2 — class-embedding dropout**: khi train, token vùng bệnh dùng $e_{\text{class}}(\text{PAD})$ thay $e_{\text{class}}(c_j)$ với xác suất $p = 0.5$ (`model.class_emb_drop`). Shortcut gap = Acc-P khi che toàn bộ class embedding lúc test − Acc-P thường.
+
+$$\mathcal L_{\text{trust}} = \mathcal L + \lambda_{\text{C1}}\mathcal L_{\text{C1}} + \lambda_{\text{C2}}\mathcal L_{\text{C2}} + \lambda_{\text{C3}}\mathcal L_{\text{C3}} + \lambda_{\text{AT1}}\mathcal L_{\text{AT1}},\qquad
+\text{mặc định } 0;\ \text{ablation: } 0.5, 0.5, 0.5, 0.2$$
+
 ---
 
 ## 7. KD-R — chưng cất vùng bằng phản thực

@@ -506,6 +506,11 @@ NEEDS.update({
     "src/evidencekd/inference/pipeline.py": ["def run_split", "def tune_thresholds", "def tune_yes_threshold"],
     "src/evidencekd/models/decision_branch.py": ["def train", "def predict", "negatives_tune.jsonl"],
     "src/evidencekd/kd/kd_r.py": ["def fit_temperature", "def expected_calibration_error"],
+    # trustworthy consistency (spec 2026-12-09): augmentation, trust probes, ablation runner
+    "src/evidencekd/data/augment.py": ["def augment(", "def pair_index"],
+    "src/evidencekd/kd/consistency.py": ["def cross_consistency"],
+    "src/evidencekd/eval/trust.py": ["def trust_metrics"],
+    "src/evidencekd/eval/ablation.py": ["def steps_for"],
 })
 '''
 
@@ -1015,6 +1020,34 @@ sh("evidencekd.eval.faithfulness", "--config", CFG["decision"], "--checkpoint", 
    "--pipeline", os.path.join(OUT, "pipeline_test_template.jsonl"), "--split", "test", "--limit", "300", check=False)
 '''
 
+FULL_TRUST = r'''
+# Trustworthy consistency (spec 2026-12-09 §6): the P/X/N/F probe sets, then one
+# stage-1 run per ablation row (same step budget, same seed, own thresholds).
+# Each row resumes from its last finished step in a later session; a finished row is skipped.
+from evidencekd.eval.ablation import VARIANTS
+if not os.path.isfile(os.path.join(DERIVED, "trust_test.jsonl")):
+    sh("evidencekd.eval.trust", "build", "--config", CFG["decision"])
+if RUN_ABLATION:
+    deadline = SESSION_T0 + (SESSION_LIMIT_MIN - SAVE_RESERVE_MIN - 1) * 60   # one minute before sh() would cut it
+    rows = list(ABLATION_VARIANTS or VARIANTS) + (["full+KD-R"] if globals().get("KD_R_USED") and not ABLATION_VARIANTS else [])
+    for name in rows:
+        if SKIP_REST:
+            break
+        rc = sh("evidencekd.eval.ablation", "run", "--config", CFG["decision"], "--variant", name,
+                *(["--steps", str(ABLATION_STEPS)] if ABLATION_STEPS else []),
+                *(["--limit", str(SMOKE)] if SMOKE else []), "--deadline", str(deadline), check=False)
+        if rc == 124:
+            SKIP_REST = SKIP_REST or "hết giờ phiên (ablation)"
+        elif rc != 0:
+            print(f"!! ablation {name} lỗi (exit {rc}) -> bỏ qua dòng này, chạy dòng tiếp")
+    sh("evidencekd.eval.ablation", "table", "--config", CFG["decision"], check=False)
+    p = os.path.join(REPORTS, "ablation_table.md")
+    if os.path.isfile(p):
+        print(open(p, encoding="utf-8").read())
+else:
+    print("RUN_ABLATION = False -> chỉ dựng bộ trust test; bật RUN_ABLATION để chạy bảng ablation")
+'''
+
 FULL_SAVE = r'''
 stage = "/kaggle/working/evidencekd_full"
 shutil.rmtree(stage, ignore_errors=True)
@@ -1032,6 +1065,13 @@ for k in keep:
         shutil.copytree(p, os.path.join(stage, "outputs", k), dirs_exist_ok=True)
     elif os.path.isfile(p):
         os.makedirs(os.path.dirname(os.path.join(stage, "outputs", k)), exist_ok=True); shutil.copy2(p, os.path.join(stage, "outputs", k))
+# ablation rows still in progress keep their checkpoint/decisions so the next session resumes them;
+# finished rows live on in reports/ablation (outputs of finished rows are not zipped)
+for d in glob.glob(os.path.join(OUT, "ablation", "*")):
+    name = os.path.basename(d)
+    if os.path.isdir(d) and not os.path.isfile(os.path.join(REPORTS, "ablation", name + ".json")):
+        shutil.copytree(d, os.path.join(stage, "outputs", "ablation", name), dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("checkpoint-*.pt") if os.path.isfile(os.path.join(d, ".done", "train")) else None)
 zip_path = shutil.make_archive("/kaggle/working/evidencekd-full", "zip", "/kaggle/working", "evidencekd_full")
 print(f"{os.path.getsize(zip_path) / 2**20:.0f} MB ->", zip_path)
 print("Phiên sau: Add Input file này để resume mọi giai đoạn (checkpoint, cache KD, report).")

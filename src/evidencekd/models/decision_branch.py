@@ -641,6 +641,11 @@ def train(cfg, *, stage: int, output_dir: str, init: str | None, resume: str | N
     opt = torch.optim.AdamW(params, lr=float(cfg.train.lr), weight_decay=float(cfg.train.weight_decay))
     n_epochs = int(epochs if epochs is not None else (cfg.train.epochs_stage1 if stage == 1 else cfg.train.epochs_stage2))
     total_steps = n_epochs * len(loader)
+    if max_steps > 0:
+        # a step budget (ablation, spec 2026-12-09 §8b.3) defines the schedule: same LR curve
+        # for every row whatever its data size, and enough epochs to reach it
+        n_epochs = max(n_epochs, math.ceil(max_steps / max(len(loader), 1)))
+        total_steps = max_steps
     warm = int(cfg.train.warmup_steps)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / max(warm, 1)) * max(0.0, 1 - s / max(total_steps, 1)))

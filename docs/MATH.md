@@ -366,27 +366,53 @@ $$\lambda_{\text{rel}} = \lambda_{\text{align}} = \lambda_{\text{ans}} = \lambda
 Stage 1 tắt hai số hạng cuối. **Tất cả đều là lựa chọn cấu hình, chưa tune.**
 
 ### 6.10 Ràng buộc nhất quán và attention (trustworthy, spec 2026-12-09)
-`src/evidencekd/kd/consistency.py` · `decision_branch.py:_trust_losses` · `configs/decision.yaml:loss, consistency`
+`src/evidencekd/kd/consistency.py` · `decision_branch.py:_trust_losses` · `configs/decision.yaml:loss, consistency, model`
 
-Ký hiệu: $\pi = \mathrm{softmax}(\text{ptr\_logits}) \in \Delta^{M_f+1}$ (ô cuối là NO_SUPPORT), $p_{\text{yes}} = \mathrm{softmax}(\text{yn})_1$, $f_X$ = logit finding của bệnh được hỏi $X$, $y(\cdot) = \text{yn}_1 - \text{yn}_0$.
+Mục này gồm bốn loss và một kỹ thuật train. Chúng dạy student trả lời nhất quán: hỏi khác cách thì đáp như nhau, các đầu ra không mâu thuẫn nhau, và đáp án phải dựa vào ảnh. Tất cả mặc định tắt (hệ số bằng 0).
 
-**C1 — diễn đạt lại / khác loại cùng bệnh** (cặp $q, q'$ cùng ảnh):
+**Ký hiệu**
+
+| Ký hiệu | Nghĩa |
+|---|---|
+| $\pi = \mathrm{softmax}(\text{ptr\_logits})$ | phân bố pointer trên $M_f$ vùng bệnh, cộng ô cuối $\pi_\varnothing$ = NO_SUPPORT (không chỉ vùng nào) |
+| $p_{\text{yes}} = \mathrm{softmax}(\text{yn})_1$ | xác suất trả lời Yes |
+| $f_X$ | logit của đầu ra finding cho bệnh được hỏi $X$ |
+| $y(q, I) = \text{yn}_1 - \text{yn}_0$ | "logit yes" của câu $q$ trên ảnh $I$ |
+
+**C1 — hỏi khác cách thì trả lời như nhau.** Áp dụng cho cặp câu $q, q'$ trên cùng ảnh, cùng bệnh (một bản diễn đạt lại, hoặc một câu khác loại về cùng bệnh). Loss đo độ khác nhau giữa hai phân bố pointer và giữa hai phân bố Yes/No bằng Jensen–Shannon (JS):
+
 $$\mathcal L_{\text{C1}} = \mathrm{JS}\big(\pi(q)\,\|\,\pi(q')\big) + \mathrm{JS}\big(p_{\text{yn}}(q)\,\|\,p_{\text{yn}}(q')\big),\qquad
 \mathrm{JS}(P\|Q) = \tfrac12\mathrm{KL}(P\|M) + \tfrac12\mathrm{KL}(Q\|M),\ M = \tfrac{P+Q}{2}$$
 
-**C2 — chéo đầu ra + khớp hộp–đáp án** (mọi câu có bệnh được hỏi):
+JS bằng 0 khi hai phân bố trùng nhau, và đối xứng nên không câu nào trong cặp được coi là "chuẩn".
+
+**C2 — các đầu ra phải đồng ý với nhau.** Với câu hỏi về bệnh $X$, ba con số "có X không" phải gần nhau: $p_{\text{yes}}$, $\sigma(f_X)$ và xác suất pointer chỉ vào một vùng nào đó ($1-\pi_\varnothing$). Số hạng cuối phạt khối lượng pointer đặt lên vùng mang nhãn bệnh khác $X$ (box không khớp đáp án):
+
 $$\mathcal L_{\text{C2}} = \big|p_{\text{yes}} - \sigma(f_X)\big| + \big|p_{\text{yes}} - (1-\pi_{\varnothing})\big| + \sum_{j:\ \text{class}_j \ne X} \pi_j$$
 
-**C3 — phụ thuộc ảnh** (cùng câu, ảnh $I$ có $X$, ảnh $J$ không có $X$, từ T5):
+Ví dụ: student nói Yes ($p_{\text{yes}} = 0.9$) nhưng pointer đặt 0.8 vào NO_SUPPORT thì số hạng thứ hai là $|0.9 - 0.2| = 0.7$.
+
+**C3 — đáp án phải phụ thuộc vào ảnh.** Cùng câu $q$, ảnh $I$ có $X$ và ảnh $J$ không có $X$ (cặp do T5 tạo ra). Câu trả lời trên $I$ phải nghiêng về Yes hơn trên $J$ ít nhất một khoảng $m$:
+
 $$\mathcal L_{\text{C3}} = \max\big(0,\ m - (y(q, I) - y(q, J))\big),\qquad m = 2$$
 
-**AT1 — attention chữ→vùng về vùng đích** ($a_j$ = trọng số $q\!\to\!r$ của khối fusion cuối, trung bình head và token câu hỏi, chuẩn hoá lại trên vùng bệnh hợp lệ; $u$ = phân bố đều trên $G_c$; câu âm bỏ qua):
+Nếu student trả lời giống nhau trên hai ảnh (không nhìn ảnh) thì loss bằng $m$.
+
+**AT1 — dạy attention nhìn đúng vùng.** Lấy trọng số attention từ câu hỏi sang vùng của khối fusion cuối, trung bình qua các head và các token câu hỏi, rồi chuẩn hoá lại trên các vùng bệnh hợp lệ; gọi kết quả là $a_j$. Đích $u$ là phân bố đều trên tập vùng đúng $G_c$ (cùng đích với pointer). Câu âm tính (không có vùng đúng) bỏ qua:
+
 $$\mathcal L_{\text{AT1}} = \mathrm{KL}(u\,\|\,a) = \sum_{j \in G_c} \tfrac{1}{|G_c|}\Big(\log\tfrac{1}{|G_c|} - \log a_j\Big)$$
 
-**AT2 — class-embedding dropout**: khi train, token vùng bệnh dùng $e_{\text{class}}(\text{PAD})$ thay $e_{\text{class}}(c_j)$ với xác suất $p = 0.5$ (`model.class_emb_drop`). Shortcut gap = Acc-P khi che toàn bộ class embedding lúc test − Acc-P thường.
+**AT2 — bỏ lối tắt qua nhãn vùng.** Token vùng có cộng embedding nhãn bệnh của vùng, nên student có thể trả lời chỉ bằng cách so tên bệnh trong câu hỏi với nhãn này. Khi train, mỗi vùng bệnh bị thay embedding nhãn bằng $e_{\text{class}}(\text{PAD})$ với xác suất $p$ (`model.class_emb_drop`, dùng 0.5 trong ablation). Lúc suy luận giữ nguyên. Mức student dựa vào lối tắt được đo bằng:
 
-$$\mathcal L_{\text{trust}} = \mathcal L + \lambda_{\text{C1}}\mathcal L_{\text{C1}} + \lambda_{\text{C2}}\mathcal L_{\text{C2}} + \lambda_{\text{C3}}\mathcal L_{\text{C3}} + \lambda_{\text{AT1}}\mathcal L_{\text{AT1}},\qquad
-\text{mặc định } 0;\ \text{ablation: } 0.5, 0.5, 0.5, 0.2$$
+$$\text{Shortcut gap} = \text{Acc-P}(\text{che mọi nhãn vùng lúc test}) - \text{Acc-P}(\text{bình thường})$$
+
+Gần 0 nghĩa là student không phụ thuộc vào nhãn vùng.
+
+**Mục tiêu tổng.** Cộng vào mục tiêu $\mathcal L$ của §6.9:
+
+$$\mathcal L_{\text{trust}} = \mathcal L + \lambda_{\text{C1}}\mathcal L_{\text{C1}} + \lambda_{\text{C2}}\mathcal L_{\text{C2}} + \lambda_{\text{C3}}\mathcal L_{\text{C3}} + \lambda_{\text{AT1}}\mathcal L_{\text{AT1}}$$
+
+Mặc định mọi $\lambda = 0$. Ablation dùng $\lambda_{\text{C1}} = \lambda_{\text{C2}} = \lambda_{\text{C3}} = 0.5$, $\lambda_{\text{AT1}} = 0.2$ (`lambda_cons_para`, `lambda_cons_cross`, `lambda_cons_image`, `lambda_attn`). Đây là lựa chọn cấu hình, chưa tune.
 
 ---
 

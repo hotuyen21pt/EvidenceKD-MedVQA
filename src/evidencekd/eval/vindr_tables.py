@@ -54,26 +54,36 @@ def _num(x, fmt=".3f") -> str:
 
 
 def table_rows(result: dict, name: str) -> str:
-    v, d, l = result["vqa"], result["detection"], result["localization"]
+    """One row. T4 F1/P/R are the paper's protocol -- lesions named per image
+    (the scorer's ``vqa_image``) -- so the paper's rows, the MedGemma baseline
+    and EvidenceKD sit in the same columns. ``Acc/q`` is the per-question
+    accuracy (``vqa``), which the paper does not report."""
+    vi = result.get("vqa_image") or {}
+    v, d, l = result.get("vqa") or {}, result["detection"], result["localization"]
     g = result.get("grounding") or {}
-    return (f"| {name} | {v['f1']:.3f} | {v['precision']:.3f} | {v['recall']:.3f} | {_num(v.get('accuracy') if 'n_questions' in v else None)} | "
+    return (f"| {name} | {_num(vi.get('f1'))} | {_num(vi.get('precision'))} | {_num(vi.get('recall'))} | "
+            f"{_num(v.get('accuracy') if 'n_questions' in v else None)} | "
             f"{_num((v.get('binary') or {}).get('f1'))} | {d['precision']:.3f} | {d['recall']:.3f} | "
             f"{d['miou_tp']:.3f} | {l['iou_ge_0.5_pct']:.1f} | {l['iou_ge_0.3_pct']:.1f} | "
             f"{_num(g.get('hit_rate'))} | {_num(g.get('grounded_accuracy'))} |")
 
 
 def render(results: dict[str, dict], *, with_paper: bool = True) -> str:
-    """T4 is per question when the scorer reports ``n_questions`` (Yes/No read by
-    polarity); ``Acc``/``YN F1`` and the two grounding columns are blank for a
-    scorer -- or the paper -- that does not report them."""
-    lines = ["| System | T4 F1 | T4 P | T4 R | T4 Acc | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
+    """T4 F1/P/R: per image, as Section 3.2 (blank for an eval JSON written
+    before the scorer had ``vqa_image`` -- re-score it). ``Acc/q`` and
+    ``Yes/No F1`` are per question; they and the two grounding columns are
+    blank for the paper, which does not report them."""
+    lines = ["| System | T4 F1 | T4 P | T4 R | T4 Acc/q | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
              "| Box hit/q | Đúng + box |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if with_paper:
         try:
             from vindr_cxr_vqa.results import PAPER
             for n in ("Pretrained", "Fine-tuned"):
-                lines.append(table_rows({"vqa": PAPER["vqa"][n], "detection": PAPER["detection"][n], "localization": PAPER["localization"][n]},
+                # The paper's Table 4 is per image: it fills vqa_image, never
+                # the per-question columns.
+                lines.append(table_rows({"vqa_image": PAPER["vqa"][n], "detection": PAPER["detection"][n],
+                                         "localization": PAPER["localization"][n]},
                                         f"Paper {n} (val-659)"))
         except ImportError:
             pass

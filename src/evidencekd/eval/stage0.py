@@ -142,7 +142,10 @@ def _print_summary(r: dict) -> None:
     t = r.get("vindr_tables")
     if t:
         v, d, l = t["vqa"], t["detection"], t["localization"]
-        print(f"Table 4  acc {v['accuracy']:.3f}  P {v['precision']:.3f}  R {v['recall']:.3f}  F1 {v['f1']:.3f}")
+        vi = t.get("vqa_image")
+        if vi:  # the paper's protocol: lesions named per image
+            print(f"Table 4  P {vi['precision']:.3f}  R {vi['recall']:.3f}  F1 {vi['f1']:.3f}  (per image, as the paper)")
+        print(f"Table 4  acc {v['accuracy']:.3f}  P {v['precision']:.3f}  R {v['recall']:.3f}  F1 {v['f1']:.3f}  (per question)")
         print(f"Table 5  P {d['precision']:.3f}  R {d['recall']:.3f}  F1 {d['f1']:.3f}  mIoU(TP) {d['miou_tp']:.3f}")
         print(f"Table 6  IoU>=.5 {l['iou_ge_0.5_pct']}%  IoU>=.3 {l['iou_ge_0.3_pct']}%  mean IoU {l['mean_iou_all_preds']:.3f}")
 

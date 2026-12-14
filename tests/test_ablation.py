@@ -65,7 +65,8 @@ def test_table_renders_blank_for_missing_metrics(tmp_path):
     assert (rep / "ablation_table.md").read_text(encoding="utf-8") == md
     base = next(line for line in md.splitlines() if line.startswith("| base"))
     cells = [c.strip() for c in base.strip("|").split("|")]
-    assert cells[1:4] == ["0.500", "–", "0.250"] and cells[4] == "0.900" and cells[6] == "–"
+    # Column 1 is T4 as the paper scores it, absent from this report.
+    assert cells[1:5] == ["–", "0.500", "–", "0.250"] and cells[5] == "0.900" and cells[7] == "–"
     assert any(line.startswith("| B7") for line in md.splitlines())
     assert "full" not in [c.split("|")[1].strip() for c in md.splitlines() if c.startswith("| ")]
 
@@ -108,7 +109,7 @@ class _FakeCLI:
         elif module.endswith("vindr_tables"):
             pred = opt("--pred")
             with open(os.path.join(os.path.dirname(pred), "eval_" + os.path.basename(pred).replace(".jsonl", ".json")), "w") as f:
-                json.dump({"vqa": {"f1": 0.7, "binary": {"f1": 0.8}}, "grounding": {"grounded_accuracy": 0.3}}, f)
+                json.dump({"vqa": {"f1": 0.7, "binary": {"f1": 0.8}}, "vqa_image": {"f1": 0.6}, "grounding": {"grounded_accuracy": 0.3}}, f)
         return type("R", (), {"returncode": 0})()
 
 
@@ -127,7 +128,7 @@ def test_run_resumes_after_deadline_and_writes_report(tmp_path, monkeypatch):
     assert ablation.run(cfg, "base", steps=10) == 0
     assert ("evidencekd.models.decision_branch", "train") not in fake2.calls
     rep = json.loads((tmp_path / "reports" / "ablation" / "base.json").read_text(encoding="utf-8"))
-    assert rep["vindr"] == {"t4_f1": 0.7, "yes_no_f1": 0.8, "grounded_accuracy": 0.3} and rep["steps"] == 10
+    assert rep["vindr"] == {"t4_f1": 0.7, "t4_image_f1": 0.6, "yes_no_f1": 0.8, "grounded_accuracy": 0.3} and rep["steps"] == 10
     assert ablation.run(cfg, "base", steps=10) == 0                              # report exists: no call
     assert ablation.run(cfg, "full+KD-R", steps=10) == 1                         # 'full' not trained yet
 

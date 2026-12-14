@@ -305,8 +305,12 @@ for split in ("val", "test"):
 COMPARE = r'''
 from vindr_cxr_vqa.results import PAPER
 
+# T4 is the paper's protocol (lesions named per image, the scorer's vqa_image),
+# so the paper's rows and ours fill the same columns.
 def row(name, v, d, l):
-    return (f"| {name} | {v['f1']:.3f} | {v['precision']:.3f} | {v['recall']:.3f} | "
+    v = v or {}
+    f = lambda x: format(x, ".3f") if isinstance(x, (int, float)) else "–"
+    return (f"| {name} | {f(v.get('f1'))} | {f(v.get('precision'))} | {f(v.get('recall'))} | "
             f"{d['precision']:.3f} | {d['recall']:.3f} | {d['miou_tp']:.3f} | "
             f"{l['iou_ge_0.5_pct']:.1f} | {l['iou_ge_0.3_pct']:.1f} |")
 
@@ -319,7 +323,7 @@ for split in ("val", "test"):
     for name in ("Pretrained", "Fine-tuned"):
         print(row(f"Paper {name} (val-659)", PAPER["vqa"][name], PAPER["detection"][name], PAPER["localization"][name]))
     if t:
-        print(row(f"B7 detector ({split})", t["vqa"], t["detection"], t["localization"]))
+        print(row(f"B7 detector ({split})", t.get("vqa_image"), t["detection"], t["localization"]))
     m, g = rep.get("map", {}), rep.get("grounding", {})
     print(f"\nmAP@.5 {m.get('map_50', float('nan')):.3f} · mAP@[.5:.95] {m.get('map_50_95', float('nan')):.3f} · "
           f"Grounding@.5 {g.get('grounding_at_iou', float('nan')):.3f} · mIoU {g.get('miou', float('nan')):.3f}")

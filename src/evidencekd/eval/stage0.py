@@ -20,6 +20,7 @@ import sys
 
 from evidencekd.data.vindr_processed import load_images, load_samples, splits_from_images
 from evidencekd.eval.detection import mean_average_precision
+from evidencekd.eval.vindr_tables import t4_hybrid
 from evidencekd.eval.vindr_bridge import (detector_rows, ground_truth_boxes, grounding_success,
                                           load_detections, oracle_rows, write_rows)
 from evidencekd.labels import VQA_CLASSES
@@ -89,7 +90,8 @@ def main(argv=None) -> int:
         else:
             with open(vindr_out, encoding="utf-8") as f:
                 v = json.load(f)
-            report["vindr_tables"] = {k: v.get(k) for k in ("format", "vqa", "detection", "localization")}
+            report["vindr_tables"] = {k: v.get(k) for k in ("format", "vqa", "vqa_image", "vqa_hybrid",
+                                                            "detection", "localization")}
 
     path = os.path.join(out_dir, f"stage0_{args.split}_{tag}.json")
     with open(path, "w", encoding="utf-8") as f:
@@ -143,8 +145,11 @@ def _print_summary(r: dict) -> None:
     if t:
         v, d, l = t["vqa"], t["detection"], t["localization"]
         vi = t.get("vqa_image")
-        if vi:  # the paper's protocol: lesions named per image
-            print(f"Table 4  P {vi['precision']:.3f}  R {vi['recall']:.3f}  F1 {vi['f1']:.3f}  (per image, as the paper)")
+        h = t4_hybrid(t)
+        if h:  # inferred paper protocol: P vs boxed lesions, R vs asked
+            print(f"Table 4  P {h['precision']:.3f}  R {h['recall']:.3f}  F1 {h['f1']:.3f}  (per image, inferred paper protocol)")
+        if vi:
+            print(f"Table 4  P {vi['precision']:.3f}  R {vi['recall']:.3f}  F1 {vi['f1']:.3f}  (per image, asked lesions only)")
         print(f"Table 4  acc {v['accuracy']:.3f}  P {v['precision']:.3f}  R {v['recall']:.3f}  F1 {v['f1']:.3f}  (per question)")
         print(f"Table 5  P {d['precision']:.3f}  R {d['recall']:.3f}  F1 {d['f1']:.3f}  mIoU(TP) {d['miou_tp']:.3f}")
         print(f"Table 6  IoU>=.5 {l['iou_ge_0.5_pct']}%  IoU>=.3 {l['iou_ge_0.3_pct']}%  mean IoU {l['mean_iou_all_preds']:.3f}")

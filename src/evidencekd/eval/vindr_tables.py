@@ -53,15 +53,36 @@ def _num(x, fmt=".3f") -> str:
     return format(x, fmt) if isinstance(x, (int, float)) else "–"
 
 
+def t4_hybrid(result: dict) -> dict:
+    """Table 4 under the protocol inferred from the paper's numbers: precision
+    against every boxed lesion, recall against the asked one. The paper never
+    states its protocol; this is the reading that reproduces its F1 (0.621 vs
+    0.624 for the MedGemma fine-tune on val). Taken from the scorer's
+    ``vqa_hybrid`` or derived from ``vqa_image`` + its ``boxed_gt``, so eval
+    JSONs written before the hybrid existed score too. ``{}`` when neither."""
+    if result.get("vqa_hybrid"):
+        return result["vqa_hybrid"]
+    vi = result.get("vqa_image") or {}
+    vb = vi.get("boxed_gt") or {}
+    if "tp" not in vi or "tp" not in vb:
+        return {}
+    p = vb["tp"] / (vb["tp"] + vb["fp"]) if vb["tp"] + vb["fp"] else 0.0
+    r = vi["tp"] / (vi["tp"] + vi["fn"]) if vi["tp"] + vi["fn"] else 0.0
+    f = 2 * p * r / (p + r) if p + r else 0.0
+    return {"precision": round(p, 4), "recall": round(r, 4), "f1": round(f, 4)}
+
+
 def table_rows(result: dict, name: str) -> str:
-    """One row. T4 F1/P/R are the paper's protocol -- lesions named per image
-    (the scorer's ``vqa_image``) -- so the paper's rows, the MedGemma baseline
-    and EvidenceKD sit in the same columns. ``Acc/q`` is the per-question
-    accuracy (``vqa``), which the paper does not report."""
+    """One row. T4 F1/P/R are the inferred paper protocol (``t4_hybrid``);
+    ``T4 F1 hỏi`` is per image against the asked lesions only (``vqa_image``);
+    ``Acc/q`` is per question (``vqa``), which the paper does not report. The
+    paper's rows, the MedGemma baseline and EvidenceKD share every column."""
+    h = t4_hybrid(result)
     vi = result.get("vqa_image") or {}
     v, d, l = result.get("vqa") or {}, result["detection"], result["localization"]
     g = result.get("grounding") or {}
-    return (f"| {name} | {_num(vi.get('f1'))} | {_num(vi.get('precision'))} | {_num(vi.get('recall'))} | "
+    return (f"| {name} | {_num(h.get('f1'))} | {_num(h.get('precision'))} | {_num(h.get('recall'))} | "
+            f"{_num(vi.get('f1'))} | "
             f"{_num(v.get('accuracy') if 'n_questions' in v else None)} | "
             f"{_num((v.get('binary') or {}).get('f1'))} | {d['precision']:.3f} | {d['recall']:.3f} | "
             f"{d['miou_tp']:.3f} | {l['iou_ge_0.5_pct']:.1f} | {l['iou_ge_0.3_pct']:.1f} | "
@@ -73,9 +94,9 @@ def render(results: dict[str, dict], *, with_paper: bool = True) -> str:
     before the scorer had ``vqa_image`` -- re-score it). ``Acc/q`` and
     ``Yes/No F1`` are per question; they and the two grounding columns are
     blank for the paper, which does not report them."""
-    lines = ["| System | T4 F1 | T4 P | T4 R | T4 Acc/q | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
+    lines = ["| System | T4 F1 | T4 P | T4 R | T4 F1 hỏi | T4 Acc/q | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
              "| Box hit/q | Đúng + box |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if with_paper:
         try:
             from vindr_cxr_vqa.results import PAPER

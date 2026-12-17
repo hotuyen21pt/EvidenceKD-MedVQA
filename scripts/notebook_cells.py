@@ -304,9 +304,10 @@ for split in ("val", "test"):
 
 COMPARE = r'''
 from vindr_cxr_vqa.results import PAPER
+from evidencekd.eval.vindr_tables import t4_hybrid
 
-# T4 is the paper's protocol (lesions named per image, the scorer's vqa_image),
-# so the paper's rows and ours fill the same columns.
+# T4 is the inferred paper protocol (per image: P vs boxed lesions, R vs the
+# asked lesion), so the paper's rows and ours fill the same columns.
 def row(name, v, d, l):
     v = v or {}
     f = lambda x: format(x, ".3f") if isinstance(x, (int, float)) else "–"
@@ -323,7 +324,7 @@ for split in ("val", "test"):
     for name in ("Pretrained", "Fine-tuned"):
         print(row(f"Paper {name} (val-659)", PAPER["vqa"][name], PAPER["detection"][name], PAPER["localization"][name]))
     if t:
-        print(row(f"B7 detector ({split})", t.get("vqa_image"), t["detection"], t["localization"]))
+        print(row(f"B7 detector ({split})", t4_hybrid(t), t["detection"], t["localization"]))
     m, g = rep.get("map", {}), rep.get("grounding", {})
     print(f"\nmAP@.5 {m.get('map_50', float('nan')):.3f} · mAP@[.5:.95] {m.get('map_50_95', float('nan')):.3f} · "
           f"Grounding@.5 {g.get('grounding_at_iou', float('nan')):.3f} · mIoU {g.get('miou', float('nan')):.3f}")

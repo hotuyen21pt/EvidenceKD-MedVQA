@@ -65,8 +65,8 @@ def test_table_renders_blank_for_missing_metrics(tmp_path):
     assert (rep / "ablation_table.md").read_text(encoding="utf-8") == md
     base = next(line for line in md.splitlines() if line.startswith("| base"))
     cells = [c.strip() for c in base.strip("|").split("|")]
-    # Column 1 is T4 as the paper scores it, absent from this report.
-    assert cells[1:5] == ["–", "0.500", "–", "0.250"] and cells[5] == "0.900" and cells[7] == "–"
+    # Columns 1-2 are T4 per image (hybrid, asked), absent from this report.
+    assert cells[1:6] == ["–", "–", "0.500", "–", "0.250"] and cells[6] == "0.900" and cells[8] == "–"
     assert any(line.startswith("| B7") for line in md.splitlines())
     assert "full" not in [c.split("|")[1].strip() for c in md.splitlines() if c.startswith("| ")]
 
@@ -128,7 +128,7 @@ def test_run_resumes_after_deadline_and_writes_report(tmp_path, monkeypatch):
     assert ablation.run(cfg, "base", steps=10) == 0
     assert ("evidencekd.models.decision_branch", "train") not in fake2.calls
     rep = json.loads((tmp_path / "reports" / "ablation" / "base.json").read_text(encoding="utf-8"))
-    assert rep["vindr"] == {"t4_f1": 0.7, "t4_image_f1": 0.6, "yes_no_f1": 0.8, "grounded_accuracy": 0.3} and rep["steps"] == 10
+    assert rep["vindr"] == {"t4_f1": 0.7, "t4_image_f1": 0.6, "t4_hybrid_f1": None, "yes_no_f1": 0.8, "grounded_accuracy": 0.3} and rep["steps"] == 10
     assert ablation.run(cfg, "base", steps=10) == 0                              # report exists: no call
     assert ablation.run(cfg, "full+KD-R", steps=10) == 1                         # 'full' not trained yet
 
@@ -159,3 +159,17 @@ def test_smoke_limit_scales_the_default_steps_and_prunes_checkpoints(tmp_path, m
     assert train[train.index("--max-steps") + 1] == str(ablation.default_steps(64, 4))
     vcfg = load_config(str(tmp_path / "outputs" / "ablation" / "base" / "config.yaml"))
     assert int(vcfg["train"]["keep_checkpoints"]) == 1 and int(vcfg["train"]["ckpt_every_steps"]) > 0
+
+
+def test_t4_hybrid_is_precision_vs_boxed_and_recall_vs_asked():
+    from evidencekd.eval.vindr_tables import render, t4_hybrid
+    vi = {"tp": 652, "fp": 1974, "fn": 7, "f1": 0.397,
+          "boxed_gt": {"tp": 1189, "fp": 1437, "fn": 1102}}
+    h = t4_hybrid({"vqa_image": vi})
+    assert (h["precision"], h["recall"], h["f1"]) == (0.4528, 0.9894, 0.6213)
+    assert t4_hybrid({"vqa_hybrid": {"f1": 0.5}}) == {"f1": 0.5}
+    assert t4_hybrid({"vqa_image": {"tp": 1, "fp": 0, "fn": 0}}) == {}
+    res = {"vqa_image": vi, "detection": {"precision": 0.1, "recall": 0.1, "miou_tp": 0.5},
+           "localization": {"iou_ge_0.5_pct": 10.0, "iou_ge_0.3_pct": 20.0}}
+    row = render({"B": res}, with_paper=False).splitlines()[-1]
+    assert row.startswith("| B | 0.621 | 0.453 | 0.989 | 0.397 |")

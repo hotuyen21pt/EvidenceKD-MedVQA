@@ -53,11 +53,19 @@ def _num(x, fmt=".3f") -> str:
     return format(x, fmt) if isinstance(x, (int, float)) else "–"
 
 
+def t4_main(result: dict) -> dict:
+    """Table 4 headline (``vqa_lesion``): per question, naming the asked
+    lesion is a TP, missing it a FN, naming any other pathology a FP, so P and
+    R share one set of counts. The protocol of the baseline repo
+    (VinDR-CXR-VQA docs/PROTOCOL.md). ``{}`` for an eval JSON scored before
+    it existed -- re-score it."""
+    return result.get("vqa_lesion") or {}
+
+
 def t4_hybrid(result: dict) -> dict:
-    """Table 4 under the protocol inferred from the paper's numbers: precision
-    against every boxed lesion, recall against the asked one. The paper never
-    states its protocol; this is the reading that reproduces its F1 (0.621 vs
-    0.624 for the MedGemma fine-tune on val). Taken from the scorer's
+    """Table 4, reference only: precision against every boxed lesion, recall
+    against the asked one -- two frames, but the reading that reproduces the
+    paper's numbers (F1 0.621 vs 0.624 for the MedGemma fine-tune on val). Taken from the scorer's
     ``vqa_hybrid`` or derived from ``vqa_image`` + its ``boxed_gt``, so eval
     JSONs written before the hybrid existed score too. ``{}`` when neither."""
     if result.get("vqa_hybrid"):
@@ -73,16 +81,16 @@ def t4_hybrid(result: dict) -> dict:
 
 
 def table_rows(result: dict, name: str) -> str:
-    """One row. T4 F1/P/R are the inferred paper protocol (``t4_hybrid``);
-    ``T4 F1 hỏi`` is per image against the asked lesions only (``vqa_image``);
-    ``Acc/q`` is per question (``vqa``), which the paper does not report. The
-    paper's rows, the MedGemma baseline and EvidenceKD share every column."""
-    h = t4_hybrid(result)
-    vi = result.get("vqa_image") or {}
+    """One row. T4 F1/P/R are the headline (``t4_main``: per question, P and
+    R against the asked lesion); ``T4 F1 lai`` is the mixed-frame reference
+    (``t4_hybrid``); ``Acc/q`` is the scorer's per-question VQA accuracy
+    (``vqa``), which the paper does not report. The paper's rows, the
+    MedGemma baseline and EvidenceKD share every column."""
+    m, h = t4_main(result), t4_hybrid(result)
     v, d, l = result.get("vqa") or {}, result["detection"], result["localization"]
     g = result.get("grounding") or {}
-    return (f"| {name} | {_num(h.get('f1'))} | {_num(h.get('precision'))} | {_num(h.get('recall'))} | "
-            f"{_num(vi.get('f1'))} | "
+    return (f"| {name} | {_num(m.get('f1'))} | {_num(m.get('precision'))} | {_num(m.get('recall'))} | "
+            f"{_num(h.get('f1'))} | "
             f"{_num(v.get('accuracy') if 'n_questions' in v else None)} | "
             f"{_num((v.get('binary') or {}).get('f1'))} | {d['precision']:.3f} | {d['recall']:.3f} | "
             f"{d['miou_tp']:.3f} | {l['iou_ge_0.5_pct']:.1f} | {l['iou_ge_0.3_pct']:.1f} | "
@@ -90,20 +98,22 @@ def table_rows(result: dict, name: str) -> str:
 
 
 def render(results: dict[str, dict], *, with_paper: bool = True) -> str:
-    """T4 F1/P/R: per image, as Section 3.2 (blank for an eval JSON written
-    before the scorer had ``vqa_image`` -- re-score it). ``Acc/q`` and
-    ``Yes/No F1`` are per question; they and the two grounding columns are
-    blank for the paper, which does not report them."""
-    lines = ["| System | T4 F1 | T4 P | T4 R | T4 F1 hỏi | T4 Acc/q | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
+    """T4 F1/P/R: per question against the asked lesion (blank for an eval
+    JSON written before the scorer had ``vqa_lesion`` -- re-score it). The
+    paper's rows carry its printed numbers, whose counting it does not state.
+    ``Acc/q`` and ``Yes/No F1`` are per question; they and the two grounding
+    columns are blank for the paper, which does not report them."""
+    lines = ["| System | T4 F1 | T4 P | T4 R | T4 F1 lai | T4 Acc/q | T4 Yes/No F1 | T5 P | T5 R | T5 mIoU(TP) | T6 IoU≥.5 % | T6 IoU≥.3 % "
              "| Box hit/q | Đúng + box |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if with_paper:
         try:
             from vindr_cxr_vqa.results import PAPER
             for n in ("Pretrained", "Fine-tuned"):
-                # The paper's Table 4 is per image: it fills vqa_image, never
-                # the per-question columns.
-                lines.append(table_rows({"vqa_image": PAPER["vqa"][n], "detection": PAPER["detection"][n],
+                # The paper prints one P/R/F1; it fills the headline and the
+                # mixed-frame reference, never the per-question columns.
+                lines.append(table_rows({"vqa_lesion": PAPER["vqa"][n], "vqa_hybrid": PAPER["vqa"][n],
+                                         "detection": PAPER["detection"][n],
                                          "localization": PAPER["localization"][n]},
                                         f"Paper {n} (val-659)"))
         except ImportError:

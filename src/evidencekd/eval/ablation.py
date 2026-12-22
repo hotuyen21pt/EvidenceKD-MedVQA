@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 
-from evidencekd.eval.vindr_tables import t4_hybrid
+from evidencekd.eval.vindr_tables import t4_hybrid, t4_main
 
 TECHNIQUES: dict[str, dict] = {
     "T1": {"augment": {"paraphrase": {"enabled": True, "per_sample": 2}}},
@@ -160,11 +160,12 @@ def _metric(d: dict | None, *path):
 
 def _vindr_summary(eval_path: str) -> dict:
     if not os.path.isfile(eval_path):
-        return {"t4_f1": None, "t4_image_f1": None, "t4_hybrid_f1": None, "yes_no_f1": None, "grounded_accuracy": None}
+        return {"t4_lesion_f1": None, "t4_hybrid_f1": None, "t4_f1": None, "yes_no_f1": None,
+                "grounded_accuracy": None}
     with open(eval_path, encoding="utf-8") as f:
         r = json.load(f)
-    return {"t4_f1": _metric(r, "vqa", "f1"), "t4_image_f1": _metric(r, "vqa_image", "f1"),
-            "t4_hybrid_f1": t4_hybrid(r).get("f1"),
+    return {"t4_lesion_f1": t4_main(r).get("f1"), "t4_hybrid_f1": t4_hybrid(r).get("f1"),
+            "t4_f1": _metric(r, "vqa", "f1"),
             "yes_no_f1": _metric(r, "vqa", "binary", "f1"),
             "grounded_accuracy": _metric(r, "grounding", "grounded_accuracy")}
 
@@ -310,8 +311,8 @@ def run(config: str, variant: str, *, steps: int | None, limit: int | None = Non
 
 
 # --------------------------------------------------------------------- table
-COLUMNS = (("Bảng 4 F1 (lai, khớp paper)", ("vindr", "t4_hybrid_f1")),
-           ("Bảng 4 F1 (bệnh được hỏi)", ("vindr", "t4_image_f1")), ("Bảng 4 F1/câu", ("vindr", "t4_f1")), ("Yes/No F1", ("vindr", "yes_no_f1")),
+COLUMNS = (("Bảng 4 F1 (theo câu, chính)", ("vindr", "t4_lesion_f1")),
+           ("Bảng 4 F1 (lai, tham khảo)", ("vindr", "t4_hybrid_f1")), ("VQA F1/câu", ("vindr", "t4_f1")), ("Yes/No F1", ("vindr", "yes_no_f1")),
            ("Đúng + box", ("vindr", "grounded_accuracy")), ("Acc-P", ("trust", "acc_p", "value")),
            ("Cons-P", ("trust", "cons_p", "value")), ("Cons-X", ("trust", "cons_x", "value")),
            ("Blind ↓", ("trust", "blind_rate", "value")), ("Box–ans", ("trust", "box_answer_agree", "value")),

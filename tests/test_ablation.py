@@ -109,7 +109,7 @@ class _FakeCLI:
         elif module.endswith("vindr_tables"):
             pred = opt("--pred")
             with open(os.path.join(os.path.dirname(pred), "eval_" + os.path.basename(pred).replace(".jsonl", ".json")), "w") as f:
-                json.dump({"vqa": {"f1": 0.7, "binary": {"f1": 0.8}}, "vqa_image": {"f1": 0.6}, "grounding": {"grounded_accuracy": 0.3}}, f)
+                json.dump({"vqa": {"f1": 0.7, "binary": {"f1": 0.8}}, "vqa_lesion": {"f1": 0.6}, "grounding": {"grounded_accuracy": 0.3}}, f)
         return type("R", (), {"returncode": 0})()
 
 
@@ -128,7 +128,8 @@ def test_run_resumes_after_deadline_and_writes_report(tmp_path, monkeypatch):
     assert ablation.run(cfg, "base", steps=10) == 0
     assert ("evidencekd.models.decision_branch", "train") not in fake2.calls
     rep = json.loads((tmp_path / "reports" / "ablation" / "base.json").read_text(encoding="utf-8"))
-    assert rep["vindr"] == {"t4_f1": 0.7, "t4_image_f1": 0.6, "t4_hybrid_f1": None, "yes_no_f1": 0.8, "grounded_accuracy": 0.3} and rep["steps"] == 10
+    assert rep["vindr"] == {"t4_lesion_f1": 0.6, "t4_hybrid_f1": None, "t4_f1": 0.7, "yes_no_f1": 0.8,
+                            "grounded_accuracy": 0.3} and rep["steps"] == 10
     assert ablation.run(cfg, "base", steps=10) == 0                              # report exists: no call
     assert ablation.run(cfg, "full+KD-R", steps=10) == 1                         # 'full' not trained yet
 
@@ -172,4 +173,16 @@ def test_t4_hybrid_is_precision_vs_boxed_and_recall_vs_asked():
     res = {"vqa_image": vi, "detection": {"precision": 0.1, "recall": 0.1, "miou_tp": 0.5},
            "localization": {"iou_ge_0.5_pct": 10.0, "iou_ge_0.3_pct": 20.0}}
     row = render({"B": res}, with_paper=False).splitlines()[-1]
-    assert row.startswith("| B | 0.621 | 0.453 | 0.989 | 0.397 |")
+    # No vqa_lesion in this JSON: the headline is blank, the reference is not.
+    assert row.startswith("| B | – | – | – | 0.621 |")
+
+
+def test_t4_headline_is_per_question_against_the_asked_lesion():
+    from evidencekd.eval.vindr_tables import render, t4_main
+    res = {"vqa_lesion": {"precision": 0.451, "recall": 0.736, "f1": 0.560},
+           "vqa_hybrid": {"precision": 0.576, "recall": 0.989, "f1": 0.728},
+           "detection": {"precision": 0.271, "recall": 0.132, "miou_tp": 0.492},
+           "localization": {"iou_ge_0.5_pct": 23.8, "iou_ge_0.3_pct": 46.6}}
+    assert t4_main(res)["f1"] == 0.560 and t4_main({}) == {}
+    row = render({"MedGemma ft": res}, with_paper=False).splitlines()[-1]
+    assert row.startswith("| MedGemma ft | 0.560 | 0.451 | 0.736 | 0.728 |")

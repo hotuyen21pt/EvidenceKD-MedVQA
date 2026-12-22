@@ -106,7 +106,7 @@ NEEDS = {
     "src/evidencekd/data/vindr_processed.py": ["def load_images", "def splits_from_images"],
     "src/evidencekd/preflight.py": ["def run"],
     "src/evidencekd/inference/pipeline.py": ["def run_split", "def resolve_generator_config"],
-    "vindr_cxr_vqa/evaluate.py": ["def eval_boxes", "def eval_vqa"],
+    "vindr_cxr_vqa/evaluate.py": ["def eval_boxes", "def eval_vqa", "def eval_vqa_lesion"],
     "vindr_cxr_vqa/vindr.py": ["def fuse_boxes", "def load_images"],
 }
 
@@ -304,10 +304,11 @@ for split in ("val", "test"):
 
 COMPARE = r'''
 from vindr_cxr_vqa.results import PAPER
-from evidencekd.eval.vindr_tables import t4_hybrid
+from evidencekd.eval.vindr_tables import t4_main
 
-# T4 is the inferred paper protocol (per image: P vs boxed lesions, R vs the
-# asked lesion), so the paper's rows and ours fill the same columns.
+# T4 is the baseline repo's headline: per question, P and R against the asked
+# lesion (VinDR-CXR-VQA docs/PROTOCOL.md). The paper's rows carry its printed
+# numbers, whose counting it does not state.
 def row(name, v, d, l):
     v = v or {}
     f = lambda x: format(x, ".3f") if isinstance(x, (int, float)) else "–"
@@ -324,7 +325,7 @@ for split in ("val", "test"):
     for name in ("Pretrained", "Fine-tuned"):
         print(row(f"Paper {name} (val-659)", PAPER["vqa"][name], PAPER["detection"][name], PAPER["localization"][name]))
     if t:
-        print(row(f"B7 detector ({split})", t4_hybrid(t), t["detection"], t["localization"]))
+        print(row(f"B7 detector ({split})", t4_main(t), t["detection"], t["localization"]))
     m, g = rep.get("map", {}), rep.get("grounding", {})
     print(f"\nmAP@.5 {m.get('map_50', float('nan')):.3f} · mAP@[.5:.95] {m.get('map_50_95', float('nan')):.3f} · "
           f"Grounding@.5 {g.get('grounding_at_iou', float('nan')):.3f} · mIoU {g.get('miou', float('nan')):.3f}")

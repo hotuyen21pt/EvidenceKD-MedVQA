@@ -296,3 +296,114 @@ def build_summary(processed_dir: str) -> dict:
     path = os.path.join(processed_dir, "build_summary.json")
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+# ---------------------------------------------------------------------------
+# Full-resolution images (the DICOM PNGs of VinDR-CXR-VQA's kaggle_dicom_subset)
+# ---------------------------------------------------------------------------
+def read_resize_factors(path: str) -> dict[str, tuple[int, int, int, int]]:
+    """``resize_factors.csv`` next to a set of PNGs:
+    image_id -> (original width, original height, png width, png height)."""
+    import csv
+
+    out: dict[str, tuple[int, int, int, int]] = {}
+    with open(path, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            out[row["image_id"]] = (int(row["original_width"]), int(row["original_height"]),
+                                    int(row["target_width"]), int(row["target_height"]))
+    return out
+
+
+def _rescaled(d: dict, fx: float, fy: float) -> dict:
+    """Every ``*_resized`` box recomputed from its ``*_orig`` sibling."""
+    out = dict(d)
+    for k, v in d.items():
+        if not k.endswith("_resized"):
+            continue
+        src = d.get(k[: -len("_resized")] + "_orig")
+        if src is None or v is None:
+            continue
+        x0, y0, x1, y1 = src
+        out[k] = [round(x0 * fx, 2), round(y0 * fy, 2), round(x1 * fx, 2), round(y1 * fy, 2)]
+    return out
+
+
+def rescale_processed(src_dir: str, dst_dir: str,
+                      factors: dict[str, tuple[int, int, int, int]]) -> dict:
+    """Copy ``data/processed`` to ``dst_dir`` for another set of PNGs.
+
+    ``data/processed`` is built against the 224 px bundle, so its
+    ``resized_width``/``resized_height`` (hence ``fx``/``fy``) and every
+    ``*_resized`` box describe 224 px images. For the full-resolution PNGs the
+    sibling repository converts from the DICOMs, those are rewritten from the
+    new ``resize_factors.csv``; everything else -- questions, the split,
+    original-pixel and norm1000 boxes -- is copied unchanged, so the split stays
+    byte-identical to VinDR-CXR-VQA's. Raises :class:`ProcessedDataError` when
+    an image is missing from ``factors`` or its original size differs.
+    """
+    if os.path.abspath(src_dir) == os.path.abspath(dst_dir):
+        raise ValueError("rescale_processed would overwrite its source")
+    path = os.path.join(src_dir, "images.json")
+    if not os.path.isfile(path):
+        raise ProcessedDataError(f"{path} not found")
+    with open(path, encoding="utf-8") as f:
+        images = json.load(f)
+
+    scale: dict[str, tuple[float, float, int, int]] = {}
+    missing, wrong = [], []
+    for iid, rec in images.items():
+        f = factors.get(iid)
+        if f is None:
+            missing.append(iid)
+            continue
+        w, h, rw, rh = f
+        if (w, h) != (int(rec["width"]), int(rec["height"])):
+            wrong.append(f"{iid}: {rec['width']}x{rec['height']} vs {w}x{h}")
+            continue
+        scale[iid] = (rw / max(w, 1), rh / max(h, 1), rw, rh)
+    if missing:
+        raise ProcessedDataError(f"{len(missing)} of {len(images)} images are not in the attached "
+                                 f"images (e.g. {missing[0]}); was the set made with N_IMAGES set?")
+    if wrong:
+        raise ProcessedDataError(f"{len(wrong)} images have another original size than "
+                                 f"data/processed, e.g. {wrong[0]}")
+
+    os.makedirs(dst_dir, exist_ok=True)
+    out_images = {}
+    sizes: dict[str, int] = {}
+    for iid, rec in images.items():
+        fx, fy, rw, rh = scale[iid]
+        r = _rescaled(rec, fx, fy)
+        r["resized_width"], r["resized_height"] = rw, rh
+        for key in ("boxes_raw", "boxes_fused"):
+            if key in r:
+                r[key] = [_rescaled(b, fx, fy) for b in r[key]]
+        out_images[iid] = r
+        sizes[f"{rw}x{rh}"] = sizes.get(f"{rw}x{rh}", 0) + 1
+    with open(os.path.join(dst_dir, "images.json"), "w", encoding="utf-8") as f:
+        json.dump(out_images, f)
+
+    n_samples = 0
+    for split in SPLIT_FILES:
+        src = os.path.join(src_dir, f"{split}.jsonl")
+        if not os.path.isfile(src):
+            continue
+        with open(src, encoding="utf-8") as fin, \
+                open(os.path.join(dst_dir, f"{split}.jsonl"), "w", encoding="utf-8") as fout:
+            for line in fin:
+                if not line.strip():
+                    continue
+                d = json.loads(line)
+                fx, fy, rw, rh = scale[d["image_id"]]
+                d = _rescaled(d, fx, fy)
+                d["resized_width"], d["resized_height"] = rw, rh
+                fout.write(json.dumps(d) + "\n")
+                n_samples += 1
+    for name in os.listdir(src_dir):
+        p = os.path.join(src_dir, name)
+        if os.path.isfile(p) and name not in ("images.json",) and not name.endswith(".jsonl"):
+            with open(p, "rb") as fin, open(os.path.join(dst_dir, name), "wb") as fout:
+                fout.write(fin.read())
+    top = sorted(sizes.items(), key=lambda kv: -kv[1])
+    return {"n_images": len(out_images), "n_samples": n_samples,
+            "resized": dict(top[:5])}

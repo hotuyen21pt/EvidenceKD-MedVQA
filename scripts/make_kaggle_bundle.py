@@ -30,6 +30,21 @@ CODE_ITEMS = ("src", "configs", "scripts", "notebooks", "docs", "pyproject.toml"
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", ".ipynb_checkpoints", "*.egg-info")
 PROCESSED_FILES = ("train.jsonl", "val.jsonl", "test.jsonl", "images.json", "build_summary.json")
 DATASET_FILES = ("annotations_train.csv", "image_labels_train.csv")
+#: The code part carries the two label CSVs too: the full-resolution DICOM PNGs
+#: (VinDR-CXR-VQA's kaggle_dicom_subset) ship without them, and USE_DICOM
+#: pairs those PNGs with these labels (~10 MB, ~2 MB zipped).
+CSV_DIR = "vindr_csv"
+
+
+def copy_csvs(stage: str, dataset_dir: str) -> list[str]:
+    dst = os.path.join(stage, CSV_DIR)
+    os.makedirs(dst, exist_ok=True)
+    for f in DATASET_FILES:
+        p = os.path.join(dataset_dir, f)
+        if not os.path.isfile(p):
+            raise SystemExit(f"{p} not found (needed for USE_DICOM on Kaggle)")
+        shutil.copy2(p, dst)
+    return list(DATASET_FILES)
 
 
 def copy_code(stage: str) -> None:
@@ -136,6 +151,7 @@ def write_manifest(stage: str, part: str, info: dict) -> None:
              "| `src/evidencekd` + `vindr_cxr_vqa/` | code |",
              "| `data/processed/train.jsonl` | the built dataset (disjoint test) |",
              "| `dataset/train_data/train` | VinDr PNGs + CSVs |",
+             f"| `{CSV_DIR}/annotations_train.csv` | VinDr labels, paired with the DICOM PNGs (`USE_DICOM`) |",
              "| `weights/*.pth` | COCO Faster R-CNN init |",
              "| `txrv/torchxrayvision-*.whl` + `txrv/pspnet_chestxray_best_model_4.pth` | anatomy segmenter, offline |", ""]
     for k, v in info.items():
@@ -198,6 +214,7 @@ def main(argv=None) -> int:
         copy_code(stage)
         info["code"] = "src/evidencekd + vindr_cxr_vqa + configs + scripts + notebooks"
         info["processed"] = f"{len(ids)} images indexed in data/processed"
+        info["csv"] = f"{CSV_DIR}/: " + ", ".join(copy_csvs(stage, args.dataset_dir))
     if args.part in ("images", "all"):
         n = copy_images(stage, args.dataset_dir, None if args.all_images else ids)
         info["images"] = f"{n} PNG under dataset/train_data/train ({'all' if args.all_images else 'VQA only'})"

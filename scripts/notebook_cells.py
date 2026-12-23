@@ -103,7 +103,7 @@ NEEDS = {
     "src/evidencekd/eval/vindr_bridge.py": ["def detector_rows", "def oracle_rows", "def grounding_success"],
     "src/evidencekd/eval/detection.py": ["def mean_average_precision"],
     "src/evidencekd/data/detection_dataset.py": ["def build_index", "class VinDrDetectionDataset"],
-    "src/evidencekd/data/vindr_processed.py": ["def load_images", "def splits_from_images"],
+    "src/evidencekd/data/vindr_processed.py": ["def load_images", "def splits_from_images", "def rescale_processed"],
     "src/evidencekd/preflight.py": ["def run"],
     "src/evidencekd/inference/pipeline.py": ["def run_split", "def resolve_generator_config"],
     "vindr_cxr_vqa/evaluate.py": ["def eval_boxes", "def eval_vqa", "def eval_vqa_lesion"],
@@ -138,7 +138,14 @@ if bad:
                      "`python scripts/make_kaggle_bundle.py --part code` rồi upload phiên bản mới:\n  " + "\n  ".join(bad))
 
 PROCESSED_ROOT = locate("data/processed/train.jsonl", "dữ liệu đã dựng (data/processed)")
-IMAGES_ROOT = IMAGES or locate("dataset/train_data/train", "ảnh VinDr (dataset/train_data/train)")
+USE_DICOM = bool(globals().get("USE_DICOM", False))
+DICOM_MAX_SIDE = int(globals().get("DICOM_MAX_SIDE", 1024))
+# The 224 px bundle, never the DICOM set (which also holds dataset/train_data/train
+# but no label CSVs); that one is chosen by USE_DICOM below.
+_plain = [h for h in find_inputs("dataset/train_data/train")
+          if not os.path.exists(os.path.join(h, "dataset", "DICOM_SOURCE.json"))]
+IMAGES_ROOT = IMAGES or (_plain[0] if _plain else "") or \
+    ("" if USE_DICOM else locate("dataset/train_data/train", "ảnh VinDr (dataset/train_data/train)"))
 
 WEIGHTS_PATH = WEIGHTS
 if not WEIGHTS_PATH:
@@ -163,6 +170,79 @@ for p in (os.path.join(WORK, "src"), WORK):
     if p not in sys.path:
         sys.path.insert(0, p)
 os.environ["PYTHONPATH"] = os.path.join(WORK, "src") + os.pathsep + WORK + os.pathsep + os.environ.get("PYTHONPATH", "")
+
+# --- images: the 224 px bundle, or the full-resolution PNGs from the DICOMs ---
+# USE_DICOM = True takes the dataset VinDR-CXR-VQA's kaggle_dicom_subset.ipynb
+# makes (found by its DICOM_SOURCE.json), the same images the VinDr baseline is
+# trained and scored on, pairs it with the label CSVs of the code bundle and
+# re-scales data/processed to it. Questions, the split and every box in original
+# pixels stay as they are, so the scores remain comparable with VinDR-CXR-VQA.
+from evidencekd.data.vindr_processed import read_resize_factors, rescale_processed
+
+def find_dicom_set(max_side):
+    for d in find_inputs("DICOM_SOURCE.json"):
+        try:
+            with open(os.path.join(d, "DICOM_SOURCE.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except Exception:
+            continue
+        if meta.get("max_side") == max_side:
+            return d
+    return ""
+
+IMAGE_SOURCE = {"use_dicom": False, "max_side": 224}
+if USE_DICOM:
+    HR = find_dicom_set(DICOM_MAX_SIDE)
+    if not HR:
+        tree()
+        raise SystemExit(f"USE_DICOM = True nhưng không thấy bộ ảnh DICOM (cạnh dài {DICOM_MAX_SIDE}, có DICOM_SOURCE.json). "
+                         "Add Input output của notebook kaggle_dicom_subset (repo VinDR-CXR-VQA), "
+                         "hoặc đặt USE_DICOM = False để dùng ảnh 224 px.")
+    hr_imgs = os.path.join(HR, "train_data", "train")
+    csv_dirs = [os.path.join(CODE_ROOT, "vindr_csv")] + ([os.path.join(IMAGES_ROOT, "dataset")] if IMAGES_ROOT else [])
+    csv_src = next((d for d in csv_dirs if os.path.isfile(os.path.join(d, "annotations_train.csv"))), "")
+    if not csv_src:
+        raise SystemExit("Thiếu annotations_train.csv / image_labels_train.csv: code zip cũ. Dựng lại bằng "
+                         "`python scripts/make_kaggle_bundle.py --part code` (có vindr_csv/) rồi upload.")
+    IMAGES_ROOT = "/kaggle/working/vindr_images"
+    _ds = os.path.join(IMAGES_ROOT, "dataset")
+    shutil.rmtree(IMAGES_ROOT, ignore_errors=True)
+    os.makedirs(os.path.join(_ds, "train_data"))
+    for f in ("annotations_train.csv", "image_labels_train.csv"):
+        shutil.copy2(os.path.join(csv_src, f), _ds)
+    os.symlink(hr_imgs, os.path.join(_ds, "train_data", "train"))
+    _src = os.path.join(PROCESSED_ROOT, "data", "processed")
+    PROCESSED_ROOT = "/kaggle/working/processed_dicom"
+    shutil.rmtree(PROCESSED_ROOT, ignore_errors=True)
+    _info = rescale_processed(_src, os.path.join(PROCESSED_ROOT, "data", "processed"),
+                              read_resize_factors(os.path.join(hr_imgs, "resize_factors.csv")))
+    IMAGE_SOURCE = {"use_dicom": True, "max_side": DICOM_MAX_SIDE}
+    print(f"USE_DICOM: ảnh {hr_imgs}\n  nhãn {csv_src}\n  data/processed đổi tỷ lệ -> {PROCESSED_ROOT}: {_info}")
+else:
+    print("USE_DICOM = False: ảnh 224 px tại", IMAGES_ROOT)
+
+def _desc(src):
+    return f"PNG {src.get('max_side')} px từ DICOM" if src.get("use_dicom") else "bộ 224 px"
+
+def check_image_source(path, what):
+    """Stop when earlier outputs were made on other images than this session's.
+
+    ``path`` None: outputs from before image_source.json existed, i.e. 224 px.
+    """
+    prev = {"use_dicom": False, "max_side": 224}
+    if path and os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            prev = json.load(f)
+    same = bool(prev.get("use_dicom")) == IMAGE_SOURCE["use_dicom"] and \
+        (not IMAGE_SOURCE["use_dicom"] or prev.get("max_side") == IMAGE_SOURCE["max_side"])
+    if not same:
+        raise SystemExit(f"{what} được làm trên {_desc(prev)}, phiên này dùng {_desc(IMAGE_SOURCE)}: "
+                         "không resume lẫn hai loại ảnh. Bỏ input đó (chạy lại từ đầu) hoặc đổi USE_DICOM.")
+
+def record_image_source(reports="/kaggle/working/reports"):
+    os.makedirs(reports, exist_ok=True)
+    with open(os.path.join(reports, "image_source.json"), "w", encoding="utf-8") as f:
+        json.dump(IMAGE_SOURCE, f)
 
 n_png = len(glob.glob(os.path.join(IMAGES_ROOT, "dataset/train_data/train/*.png")))
 print("CODE_ROOT      ", CODE_ROOT)
@@ -258,6 +338,9 @@ if RESUME:
     # bring checkpoints from a previous session's output (attached as input)
     prev = sorted(glob.glob("/kaggle/input/**/detector/checkpoint-*.pt", recursive=True)) + \
            sorted(glob.glob("/kaggle/input/**/checkpoint-*.pt", recursive=True))
+    if prev:
+        _src = sorted(glob.glob("/kaggle/input/**/reports/image_source.json", recursive=True))
+        check_image_source(_src[0] if _src else None, "Checkpoint phiên trước")
     seen = set()
     for p in prev:
         if os.path.basename(p) in seen:
@@ -267,6 +350,7 @@ if RESUME:
         if not os.path.exists(dst):
             print("resume: copying", p)
             shutil.copy2(p, dst)
+record_image_source()
 cmd = [sys.executable, "-m", "evidencekd.models.detector", "train", "--config", CFG_PATH,
        "--output-dir", OUT, "--max-steps", str(MAX_STEPS), "--resume", "auto" if RESUME else "none"]
 if EPOCHS is not None:
@@ -405,6 +489,8 @@ if not CKPT:
     CKPT = cands[0]
 print("CHECKPOINT", CKPT, f"({os.path.getsize(CKPT) / 2**20:.0f} MB)")
 OUT = os.path.dirname(CKPT)
+_src = glob.glob(os.path.join(os.path.dirname(OUT), "reports", "image_source.json"))
+check_image_source(_src[0] if _src else None, f"Detector {CKPT}")
 '''
 
 ASK = r'''
@@ -634,6 +720,26 @@ if not GEN_S_MODEL:
         GEN_S_MODEL = next(iter(sorted(find_inputs("spiece.model", root=up), key=lambda h: h.count("/"))), "")
 
 
+def adapter_base(d):
+    """``base_model_name_or_path`` of a LoRA adapter, "" when unreadable."""
+    try:
+        with open(os.path.join(d, "adapter_config.json"), encoding="utf-8") as f:
+            return str(json.load(f).get("base_model_name_or_path") or "")
+    except Exception:
+        return ""
+
+def is_medgemma_15(name):
+    n = name.lower().replace("_", "-")
+    return "1.5" in n or "medgemma-1-5" in n or "/1-5" in n
+
+# The VinDr adapter is trained on google/medgemma-4b-it. MedGemma 1.5 has the
+# same width, so it loads without a word -- and the teacher silently runs a
+# LoRA on weights it never saw. Stop instead.
+if MEDGEMMA and ADAPTER and adapter_base(ADAPTER) and \
+        is_medgemma_15(adapter_base(ADAPTER)) != is_medgemma_15(MEDGEMMA):
+    raise SystemExit(f"Adapter {ADAPTER} được train trên {adapter_base(ADAPTER)!r}, nhưng MEDGEMMA = {MEDGEMMA}. "
+                     "Add Input đúng biến thể MedGemma của adapter (Models -> medgemma -> 4b-it cho adapter VinDr).")
+print("ADAPTER BASE", adapter_base(ADAPTER) or "(không rõ)" if ADAPTER else "")
 print("MEDGEMMA   ", f"{MEDGEMMA}  (model_type={model_type_of(MEDGEMMA)!r})" if MEDGEMMA
       else "(none attached with a vision tower -> teacher / KD / generator L skipped)")
 print("ADAPTER    ", ADAPTER or "(none -> teacher skipped)")
@@ -645,7 +751,7 @@ if globals().get("RUN_TEACHER") and not (MEDGEMMA and ADAPTER):
     raise SystemExit(
         "RUN_TEACHER=True nhưng thiếu " + " và ".join(n for n, v in (("MedGemma", MEDGEMMA), ("adapter VinDr", ADAPTER)) if not v)
         + " -> KD-R/KD-C/giai đoạn 2/baseline sẽ KHÔNG chạy.\n"
-        "  MedGemma: Add Input -> Models -> 'medgemma' -> google/medgemma-1.5-4b-it, framework Transformers "
+        "  MedGemma: Add Input -> Models -> 'medgemma' -> google/medgemma-4b-it (đúng base của adapter VinDr), framework Transformers "
         "(chấp nhận license trên trang model trước).\n"
         "  Adapter: Add Input dataset evidencekd-kaggle-adapter.\n"
         "  Hoặc đặt RUN_TEACHER = False nếu cố ý chạy không có teacher.")
@@ -710,13 +816,19 @@ CACHE = "/kaggle/working/cache"
 for d in (OUT, REPORTS, DERIVED, CACHE):
     os.makedirs(d, exist_ok=True)
 # bring back everything a previous session produced (evidencekd-full.zip attached as input)
+_restored = []
 for sub in ("outputs", "reports", "derived", "cache"):
     for p in glob.glob(f"/kaggle/input/**/evidencekd_full/{sub}", recursive=True):
-        shutil.copytree(p, f"/kaggle/working/{sub}", dirs_exist_ok=True); print("restored", p)
+        shutil.copytree(p, f"/kaggle/working/{sub}", dirs_exist_ok=True); print("restored", p); _restored.append(p)
 for p in glob.glob("/kaggle/input/**/detector/detector.pt", recursive=True):
     os.makedirs(os.path.join(OUT, "detector"), exist_ok=True)
     if not os.path.exists(os.path.join(OUT, "detector", "detector.pt")):
+        _rep = glob.glob(os.path.join(os.path.dirname(os.path.dirname(p)), "reports", "image_source.json"))
+        check_image_source(_rep[0] if _rep else None, f"Detector {p}")
         shutil.copy2(p, os.path.join(OUT, "detector")); print("restored", p)
+if _restored:
+    check_image_source(os.path.join(REPORTS, "image_source.json"), "Output phiên trước (evidencekd-full)")
+record_image_source(REPORTS)
 
 vram = torch.cuda.get_device_properties(0).total_memory / 2**30 if torch.cuda.is_available() else 0
 CFG = {}

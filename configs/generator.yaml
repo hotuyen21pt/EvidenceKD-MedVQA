@@ -25,7 +25,7 @@ generator_s:
 
 generator_l:
   # MedGemma + a NEW LoRA (never the teacher's adapter).
-  model: google/medgemma-1.5-4b-it
+  model: google/medgemma-4b-it   # base of the VinDr adapter
   lora: {r: 16, alpha: 32, dropout: 0.1,
          target_modules: [q_proj, k_proj, v_proj, o_proj], freeze_vision_tower: true}
   epochs: 1

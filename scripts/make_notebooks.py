@@ -29,9 +29,14 @@ Bảng 4–6 của VinDR-CXR-VQA** (dòng B7: hộp theo tên finding trong câu
 | # | Input | Ở đâu | Bắt buộc |
 |---|---|---|---|
 | 1 | `evidencekd-kaggle-code.zip` (code + `data/processed`) | Datasets → New Dataset → upload zip | có |
-| 2 | Ảnh VinDr: dataset `vpa-repo` đã có, **hoặc** `evidencekd-kaggle-images.zip` | Add Input → Datasets | có |
+| 2 | Ảnh VinDr: **output của `kaggle_dicom_subset.ipynb`** (repo VinDR-CXR-VQA, PNG 1024 px từ DICOM, 15.000 ảnh) khi `USE_DICOM = True`; hoặc `vpa-repo` / `evidencekd-kaggle-images.zip` (224 px) khi `USE_DICOM = False` | Add Input → Datasets / Notebook Output | có |
 | 3 | `evidencekd-kaggle-weights.zip` (COCO Faster R-CNN, 160 MB) | Add Input → Datasets | nên có (không có thì train từ đầu) |
 | 4 | Output phiên trước `evidencekd-detector.zip` | Add Input → Notebooks/Output | chỉ khi resume |
+
+`USE_DICOM = True` (mặc định) dùng đúng ảnh baseline VinDr được train và chấm:
+nhãn lấy từ code zip (`vindr_csv/`), `data/processed` được đổi tỷ lệ sang ảnh đó
+ngay trong phiên (split, câu hỏi, hộp ở pixel gốc giữ nguyên). Checkpoint làm
+trên ảnh 224 px không resume được với `USE_DICOM = True` (notebook dừng và báo).
 
 Settings → **Accelerator: GPU T4 x2** (hoặc P100). Internet có thể tắt — cell
 dưới tự phát hiện. Rồi **Run all**.
@@ -47,6 +52,9 @@ SETUP_TRAIN = """
 BUNDLE  = ""   # thư mục chứa src/evidencekd (code bundle)
 IMAGES  = ""   # thư mục chứa dataset/train_data/train
 WEIGHTS = ""   # file fasterrcnn_resnet50_fpn_coco-*.pth
+USE_DICOM = True       # ảnh PNG cạnh dài 1024 từ DICOM (output kaggle_dicom_subset của VinDR-CXR-VQA),
+                       # đúng ảnh baseline VinDr train và chấm; False = bộ 224 px như trước
+DICOM_MAX_SIDE = 1024
 
 EPOCHS    = None   # None = theo configs/detector.yaml (8)
 MAX_STEPS = -1     # >0 để chạy thử ngắn
@@ -74,8 +82,8 @@ tính mAP, Grounding@IoU≥0,5 (Bảng B của spec), rồi dịch hộp thành 
 MD_INTRO_PREDICT = """
 # EvidenceKD-MedVQA — giai đoạn 0: chạy detector đã train
 
-Add Input: (1) `evidencekd-kaggle-code.zip`, (2) ảnh VinDr (`vpa-repo` hoặc
-`evidencekd-kaggle-images.zip`), (3) output của notebook train
+Add Input: (1) `evidencekd-kaggle-code.zip`, (2) ảnh VinDr: output `kaggle_dicom_subset`
+khi `USE_DICOM = True` (như lúc train), hoặc `vpa-repo` / `evidencekd-kaggle-images.zip`, (3) output của notebook train
 (`evidencekd-detector.zip`, chứa `detector/detector.pt`). GPU không bắt buộc
 nhưng nhanh hơn nhiều.
 """
@@ -85,6 +93,9 @@ BUNDLE  = ""
 IMAGES  = ""
 WEIGHTS = ""          # không cần cho predict
 CHECKPOINT = ""       # để trống: tự tìm detector.pt trong input
+USE_DICOM = True       # ảnh PNG cạnh dài 1024 từ DICOM (output kaggle_dicom_subset của VinDR-CXR-VQA),
+                       # đúng ảnh baseline VinDr train và chấm; False = bộ 224 px như trước
+DICOM_MAX_SIDE = 1024
 EPOCHS = None
 OFFLINE = None
 """ + nc.FINDERS + nc.CODE_CHECK + nc.RESOLVE
@@ -112,13 +123,17 @@ Save Version → Save & Run All, rồi phiên sau Add Input `evidencekd-full.zip
 | # | Dataset Kaggle (tên nên đặt) ← file upload | Notebook nhận ra bằng | Bắt buộc |
 |---|---|---|---|
 | 1 | `evidencekd-kaggle-code` ← `evidencekd-kaggle-code.zip` | `src/evidencekd` | có |
-| 2 | `evidencekd-kaggle-images` ← `evidencekd-kaggle-images.zip` (hoặc `vpa-repo`) | `dataset/train_data/train` | có |
+| 2 | Ảnh: output `kaggle_dicom_subset` của VinDR-CXR-VQA (PNG 1024 px từ DICOM) khi `USE_DICOM = True`; `evidencekd-kaggle-images` / `vpa-repo` (224 px) khi `False` | `DICOM_SOURCE.json` / `dataset/train_data/train` | có |
 | 3 | `evidencekd-kaggle-weights` ← `evidencekd-kaggle-weights.zip` | `fasterrcnn_resnet50_fpn_coco*.pth` | nên |
 | 4 | `evidencekd-kaggle-anatomy` ← `evidencekd-kaggle-anatomy.zip` | `txrv/*.whl` + `pspnet_chestxray_best_model_4.pth` | có (`REQUIRE_ANATOMY`) |
-| 5 | MedGemma 1.5 4B-it: Kaggle Models (Transformers) hoặc dataset `evidencekd-medgemma-1-5-4b-it` | `config.json` có `vision_config` + `*.safetensors` | cho teacher / KD / B4 |
-| 6 | `evidencekd-medgemma-adapter` ← `evidencekd-kaggle-adapter.zip` | `adapter_config.json` | cho teacher / KD / B4 |
+| 5 | MedGemma **4B-it** (`google/medgemma-4b-it`, base của adapter VinDr — không phải 1.5): Kaggle Models → medgemma → Transformers → 4b-it | `config.json` có `vision_config` + `*.safetensors` | cho teacher / KD / B4 |
+| 6 | Adapter VinDr: output notebook train của VinDR-CXR-VQA (`medgemma-lora/`) | `adapter_config.json` | cho teacher / KD / B4 |
 | 7 | `evidencekd-flan-t5-base` ← `evidencekd-flan-t5-base.zip` | `spiece.model` | cho generator S |
 | 8 | output `evidencekd-full.zip` của phiên trước | `evidencekd_full/` | để resume |
+
+`USE_DICOM = True` (mặc định): ảnh, split và adapter giống hệt baseline VinDr.
+Output `evidencekd-full.zip` làm trên ảnh 224 px không resume được với ảnh DICOM
+(notebook dừng và báo) — chạy lại từ đầu, không Add Input bản cũ.
 
 Tên dataset chỉ để dễ nhận; notebook tìm theo cột giữa, nên Kaggle mount ở
 `/kaggle/input/<slug>/` hay `/kaggle/input/datasets/<owner>/<slug>/` đều được,
@@ -147,6 +162,9 @@ BUNDLE = ""; IMAGES = ""; WEIGHTS = ""
 MEDGEMMA = ""        # thư mục MedGemma (config.json + *.safetensors); "" = tự tìm
 ADAPTER = ""         # thư mục adapter VinDr (adapter_config.json); "" = tự tìm
 GEN_S_MODEL = ""     # thư mục flan-t5-base; "" = tự tìm
+USE_DICOM = True       # ảnh PNG cạnh dài 1024 từ DICOM (output kaggle_dicom_subset của VinDR-CXR-VQA),
+                       # đúng ảnh baseline VinDr train và chấm; False = bộ 224 px như trước
+DICOM_MAX_SIDE = 1024
 
 SMOKE = None             # ví dụ 64: chạy thử toàn chuỗi trên vài mẫu
 DETECTOR_EPOCHS = None   # None = theo config (8)

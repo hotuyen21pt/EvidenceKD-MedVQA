@@ -12,7 +12,7 @@ paths:
 model:
   # MedGemma base directory or hub id, and the VinDr LoRA adapter directory.
   # On Kaggle the notebook fills these from the attached Model + adapter zip.
-  name: google/medgemma-1.5-4b-it
+  name: google/medgemma-4b-it   # base of the VinDr adapter
   adapter: ../VinDR-CXR-VQA/outputs/medgemma-lora-unzipped
   attn_implementation: eager
   torch_dtype: auto

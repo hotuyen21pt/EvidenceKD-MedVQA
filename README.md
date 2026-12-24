@@ -661,6 +661,77 @@ Known risks worth naming now:
 
 ---
 
+## Việc cần bổ sung sau (ghi chú cho paper)
+
+### Che vùng có đối chứng cho KD-R (ưu tiên cao)
+
+**Vấn đề.** KD-R đo độ quan trọng của vùng i bằng
+`r_i = log P(đáp án | ảnh gốc) − log P(đáp án | ảnh che vùng i)`, với vùng bị che
+bằng một ô màu đồng nhất (`constant_fill`). MedGemma chưa từng thấy X-quang có ô
+đen, nên nó có thể kém tự tin đi chỉ vì ảnh có ô lạ, dù vùng bị che không chứa gì
+quan trọng. Vì vậy `r_i` lẫn hai phần: phần sụt do mất thông tin thật, và phần sụt
+do chính ô che. Phần thứ hai lớn dần theo kích thước vùng, nên vùng to dễ bị coi
+là quan trọng hơn thực tế. arXiv 2606.17710 đã nêu đúng điểm yếu này.
+
+**Cách sửa.** Với mỗi vùng i, che thêm một vùng đối chứng cùng kích thước ở chỗ
+không có tổn thương, rồi lấy hiệu:
+
+```
+r_i = sụt(che vùng i) − mean_k sụt(che vùng đối chứng k cùng cỡ)
+```
+
+Hai lần che cùng chịu nhiễu "ảnh có ô lạ", nên trừ đi thì nhiễu triệt tiêu.
+
+Ví dụ minh hoạ (số giả định): vùng tổn thương R02 có sụt 1,27, vùng đối chứng
+0,30, nên r = 0,97. Vùng to không liên quan R04 có sụt 0,45, vùng đối chứng 0,40,
+nên r = 0,05. Với cách cũ, R04 vẫn được tính khoảng 1/3 độ quan trọng của R02.
+
+**Chọn vùng đối chứng:**
+- cùng kích thước với vùng i;
+- không chồng lên box tổn thương nào của ảnh;
+- nằm trong phổi, dùng mặt nạ giải phẫu có sẵn;
+- lấy trung bình 2–3 vùng, chọn ngẫu nhiên theo seed.
+
+**Cài đặt dự kiến.**
+- Thêm tuỳ chọn `kd_r.control: none | matched` trong `configs/teacher.yaml`.
+  Mặc định để `none`, để kết quả cũ không đổi.
+- Sửa `teacher/kd_r_targets.py` (sinh ảnh che đối chứng, cache thêm cột) và
+  `kd/kd_r.py` (tính `r_i` theo hiệu).
+- Viết test trước theo TDD, như các phần trước.
+
+**Chi phí.** Số lần chạy teacher ở bước KD-R tăng khoảng gấp 2–3 lần.
+
+**Đánh giá.**
+- Chạy kiểm tra độ nhạy (spec §8) trên cả hai tín hiệu, cũ và có đối chứng.
+- Thêm một dòng vào Bảng E, so student học từ hai tín hiệu này.
+- Nếu tín hiệu có đối chứng dồn nhiều trọng số hơn lên vùng đích và student học
+  từ nó tốt hơn, đây thành một đóng góp. Nó trả lời câu hỏi chắc chắn reviewer sẽ
+  đặt ra: "ô đen có làm sai tín hiệu không?"
+
+### Các việc khác cần làm trước khi nộp
+
+- **Đối chứng với tín hiệu kiểu APED-CXR** (arXiv 2610.29740). Vẽ box lên ảnh
+  rồi hỏi teacher có/không, giữ nguyên student và lịch train. Thêm một dòng vào
+  Bảng E. Reviewer gần như chắc chắn sẽ đòi đối chứng này.
+- **Đánh giá trên tập ngoài** (MS-CXR) cho phần grounding.
+- **Bác sĩ chấm mù lời giải thích:** 800–1000 mệnh đề, 2 người đọc, báo cáo kappa.
+- **Rà lại tài liệu mới nhất** quanh APED-CXR và relevance distillation cho
+  Med-VQA. Nhiều bài trong RELATED_WORK mới chỉ đọc phần tóm tắt.
+- **Notebook Kaggle chưa giữ checkpoint giữa chừng.** Ô lưu output (mục 11)
+  không đưa `detector/checkpoint-*.pt`, `decision/checkpoint-s{1,2}-*.pt` và
+  `generator_s/last` vào zip. Nếu phiên hết giờ khi đang train dở giai đoạn 0, 1
+  hoặc 2, phiên sau phải train lại giai đoạn đó từ đầu.
+- **Lỗi nhỏ đã thấy nhưng chưa sửa:**
+  - `eval/faithfulness.py` đọc khoá `relevance`, nhưng các dòng của pipeline
+    không có khoá này. Kết quả là `uncited_top` chỉ là vùng đầu tiên không được
+    trích, chứ không phải vùng quan trọng nhất.
+  - `eval/ablation.py` tìm `reports/eval_preds_test_b7.json` cho dòng B7, nhưng
+    stage 0 ghi ra `eval_test_b7.json`.
+  - Pipeline không đọc `pointer_top_k` và `pointer_min_probability` từ config mà
+    dùng giá trị viết cứng. Hiện hai giá trị này trùng nhau nên kết quả chưa sai.
+
+---
+
 ## License
 
 Code: see `LICENSE`. The datasets are **not** covered by it — VinDr-CXR-VQA is

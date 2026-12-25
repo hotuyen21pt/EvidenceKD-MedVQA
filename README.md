@@ -663,50 +663,41 @@ Known risks worth naming now:
 
 ## Việc cần bổ sung sau (ghi chú cho paper)
 
-### Che vùng có đối chứng cho KD-R (ưu tiên cao)
+### Che vùng có đối chứng cho KD-R — đã cài, chờ kết quả Kaggle
 
 **Vấn đề.** KD-R đo độ quan trọng của vùng i bằng
-`r_i = log P(đáp án | ảnh gốc) − log P(đáp án | ảnh che vùng i)`, với vùng bị che
-bằng một ô màu đồng nhất (`constant_fill`). MedGemma chưa từng thấy X-quang có ô
-đen, nên nó có thể kém tự tin đi chỉ vì ảnh có ô lạ, dù vùng bị che không chứa gì
-quan trọng. Vì vậy `r_i` lẫn hai phần: phần sụt do mất thông tin thật, và phần sụt
-do chính ô che. Phần thứ hai lớn dần theo kích thước vùng, nên vùng to dễ bị coi
-là quan trọng hơn thực tế. arXiv 2606.17710 đã nêu đúng điểm yếu này.
+`r_i = log P(đáp án | ảnh gốc) − log P(đáp án | ảnh che vùng i)`. MedGemma chưa
+từng thấy X-quang có ô đen, nên có thể kém tự tin chỉ vì ảnh có ô lạ. Vì vậy `r_i`
+lẫn phần sụt do chính ô che, và phần này lớn dần theo kích thước vùng.
+arXiv 2606.17710 đã nêu đúng điểm yếu này.
 
-**Cách sửa.** Với mỗi vùng i, che thêm một vùng đối chứng cùng kích thước ở chỗ
-không có tổn thương, rồi lấy hiệu:
+**Cách làm.** Với mỗi vùng i, che thêm K vùng đối chứng cùng kích thước, nằm trong
+lồng ngực và không chồng lên box bệnh nào. Sau đó lấy
+`r_i = max(0, sụt_i − trung bình sụt của các vùng đối chứng)`. Công thức đầy đủ ở
+`docs/MATH.md` §7.9.
 
-```
-r_i = sụt(che vùng i) − mean_k sụt(che vùng đối chứng k cùng cỡ)
-```
+**Cách dùng.**
+- `configs/teacher.yaml: kd_r.control_k` (mặc định 2). Teacher chạy một lần, cache
+  có cả hai tín hiệu: `pi_t` (che thường) và `pi_t_matched` (che có đối chứng).
+  Đặt `0` để tắt. Số lượt teacher ở KD-R tăng khoảng (1 + K) lần.
+- `configs/decision.yaml: kd_r.signal: occlusion | matched` chọn tín hiệu cho giai đoạn 2.
+- `kd_r_targets --gate` tính cổng riêng cho từng tín hiệu (`weight` / `weight_matched`).
+- `kd_r_targets --sensitivity [--signal matched]` kiểm tra độ nhạy và ghi
+  `reports/kd_r_sensitivity.json`. File có thêm `control_drop_target`, là mức sụt
+  khi chỉ che vùng đối chứng, tức là đo thẳng phần nhiễu do ô che.
+- Ablation có bảng 2×2: `base+KD-R`, `base+KD-Rm` (tách riêng) và `full+KD-R`,
+  `full+KD-Rm` (kết hợp với T1–T5, C1–C3, AT1–AT2).
+- Notebook Kaggle chạy tất cả trong một lần Run All:
+  - giai đoạn 2 với che thường (`outputs/decision/`), che có đối chứng
+    (`outputs/decision_kdrm/`, tag `kdrm`) và bản Không KD;
+  - Bảng 4–6 cho cả ba bản;
+  - 15 dòng ablation và 4 dòng KD-R (`RUN_ABLATION = True`).
 
-Hai lần che cùng chịu nhiễu "ảnh có ô lạ", nên trừ đi thì nhiễu triệt tiêu.
+  Tín hiệu nào không qua kiểm tra độ nhạy thì bị bỏ, kèm thông báo lý do.
 
-Ví dụ minh hoạ (số giả định): vùng tổn thương R02 có sụt 1,27, vùng đối chứng
-0,30, nên r = 0,97. Vùng to không liên quan R04 có sụt 0,45, vùng đối chứng 0,40,
-nên r = 0,05. Với cách cũ, R04 vẫn được tính khoảng 1/3 độ quan trọng của R02.
-
-**Chọn vùng đối chứng:**
-- cùng kích thước với vùng i;
-- không chồng lên box tổn thương nào của ảnh;
-- nằm trong phổi, dùng mặt nạ giải phẫu có sẵn;
-- lấy trung bình 2–3 vùng, chọn ngẫu nhiên theo seed.
-
-**Cài đặt dự kiến.**
-- Thêm tuỳ chọn `kd_r.control: none | matched` trong `configs/teacher.yaml`.
-  Mặc định để `none`, để kết quả cũ không đổi.
-- Sửa `teacher/kd_r_targets.py` (sinh ảnh che đối chứng, cache thêm cột) và
-  `kd/kd_r.py` (tính `r_i` theo hiệu).
-- Viết test trước theo TDD, như các phần trước.
-
-**Chi phí.** Số lần chạy teacher ở bước KD-R tăng khoảng gấp 2–3 lần.
-
-**Đánh giá.**
-- Chạy kiểm tra độ nhạy (spec §8) trên cả hai tín hiệu, cũ và có đối chứng.
-- Thêm một dòng vào Bảng E, so student học từ hai tín hiệu này.
-- Nếu tín hiệu có đối chứng dồn nhiều trọng số hơn lên vùng đích và student học
-  từ nó tốt hơn, đây thành một đóng góp. Nó trả lời câu hỏi chắc chắn reviewer sẽ
-  đặt ra: "ô đen có làm sai tín hiệu không?"
+**Cần lưu ý khi đọc kết quả.** Phép trừ làm mọi r nhỏ lại, nên phân phối phẳng hơn.
+Khối lượng trên vùng đích có thể giảm, khiến ít mẫu qua cổng m ≥ δ hơn. Hãy xem
+`retention` của từng tín hiệu trong `kd_r_gate.json` khi so bảng 2×2.
 
 ### Các việc khác cần làm trước khi nộp
 

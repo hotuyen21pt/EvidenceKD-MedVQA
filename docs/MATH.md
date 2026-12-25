@@ -509,6 +509,56 @@ Batch bị gate sạch ($\sum w_n = 0$) trả về $0$ — không gradient, và 
 > annotation không hề nhắc tới. Cắt mục tiêu về đúng box annotation sẽ vứt bỏ
 > chính tín hiệu mà KD-R tồn tại để truyền (spec §4.4).
 
+### 7.9 KD-R che có đối chứng (tín hiệu `matched`)
+`kd_r.py:140` (`control_boxes`) · `kd_r.py:195` (`matched_relevance`) · `kd_r.py:209` (`kd_r_signals`) ·
+`teacher/kd_r_targets.py:175` (cổng), `:285` (độ nhạy) · `models/decision_branch.py:80` (chọn tín hiệu) ·
+`configs/teacher.yaml:kd_r.control_k` · `configs/decision.yaml:kd_r.signal`
+
+**Vấn đề.** Độ sụt ở §7.1 lẫn hai phần: phần do mất thông tin ở vùng $i$, và phần
+do chính ô che. MedGemma chưa từng thấy X-quang có ô đen, nên có thể kém tự tin
+chỉ vì ảnh có ô lạ. Phần thứ hai lớn dần theo diện tích ô, nên vùng to dễ bị coi
+là quan trọng hơn thực tế.
+
+**Vùng đối chứng.** Với mỗi vùng $i$ (hộp $b_i$, rộng $w_i$, cao $h_i$), chọn $K$
+hộp $c_{i1},\dots,c_{iK}$ cùng cỡ $w_i \times h_i$:
+
+- nằm trong $A_{\text{thorax}}$; nếu không đủ chỗ thì nằm trong cả ảnh, và hộp lớn
+  hơn ảnh thì bị cắt về đúng ảnh;
+- không chồng lên hộp bệnh nào của ảnh. Nếu sau 64 lần thử chưa đủ $K$ hộp không
+  chồng, lấy những hộp chồng ít nhất và ghi tỉ lệ chồng vào `control_overlap`;
+- vị trí ngẫu nhiên đều, seed là chuỗi `"<sample_id>:<region_id>"`, nên chạy lại
+  ra đúng các hộp đó.
+
+**Độ liên quan có đối chứng.** Gọi $\ell_0 = \log p_T(a^*\mid I,Q)$ và
+$\ell_{\setminus b} = \log p_T(a^*\mid I_{\setminus b},Q)$ là log-xác suất khi che hộp $b$:
+
+$$d_i = \ell_0 - \ell_{\setminus b_i}, \qquad
+\bar d^{\,c}_i = \frac{1}{|K_i|}\sum_{k\in K_i}\big(\ell_0 - \ell_{\setminus c_{ik}}\big), \qquad
+r^{m}_i = \max\big(0,\ d_i - \bar d^{\,c}_i\big)$$
+
+$K_i$ là các đối chứng có log-xác suất hữu hạn. Không còn đối chứng nào thì
+$r^m_i = 0$. Che vùng và che đối chứng chịu cùng nhiễu "ảnh có ô lạ", nên phép
+trừ triệt tiêu phần nhiễu đó. Phân phối của teacher giữ nguyên dạng §7.2:
+
+$$\pi^{T,m} = \mathrm{softmax}\big([r^m_1 \ldots r^m_M,\ r_\varnothing]/\tau_T\big)$$
+
+**Một lần chạy teacher, hai tín hiệu.** Mỗi câu cần $1 + M(1+K)$ lượt teacher. Cache
+lưu `logp_control`, `control_drop` $=\bar d^{\,c}$, `relevance_matched`, `pi_t_matched`
+bên cạnh `pi_t` cũ. Cổng §7.5 tính riêng cho từng tín hiệu, vì $m_n$ tính trên
+$\pi^T$ hay $\pi^{T,m}$ sẽ khác nhau: `weight` và `weight_matched`. Giai đoạn 2 đọc
+tín hiệu theo `kd_r.signal`, và loss §7.8 giữ nguyên, chỉ thay $\pi^T$ bằng $\pi^{T,m}$.
+
+**Kiểm tra độ nhạy** (`--sensitivity [--signal matched]`) chạy cho cả hai tín hiệu.
+Với tín hiệu có đối chứng, độ sụt ở vùng đích là $\max_{i\in G}(d_i - \bar d^{\,c}_i)$,
+không cắt về 0. File `reports/kd_r_sensitivity.json` ghi thêm
+`control_drop_target` $= \mathbb E[\bar d^{\,c}_{i^\star}]$: mức sụt khi **chỉ che
+vùng đối chứng** của vùng đích. Đây là số đo trực tiếp của nhiễu do ô che.
+
+> **Hệ quả cần biết.** Phép trừ làm mọi $r_i$ nhỏ lại, nên $\pi^{T,m}$ phẳng hơn và
+> dồn về ô null nhiều hơn. Khối lượng trên vùng đích có thể giảm, khiến ít mẫu qua
+> cổng $m_n \ge \delta$ hơn. Bảng ablation 2×2 (`base+KD-R`, `base+KD-Rm`,
+> `full+KD-R`, `full+KD-Rm`) đo xem tổng thể có tốt hơn không.
+
 ---
 
 ## 8. KD-C — chưng cất mệnh đề có lọc

@@ -47,7 +47,7 @@ LANES = [
 
 NODES = [
     # 1. data and split
-    ("a0", 40, 80, 270, 70, "<b>VinDr-CXR-VQA</b><br>ảnh X-quang + câu hỏi + đáp án + box của bác sĩ", "neutral", ""),
+    ("a0", 40, 80, 270, 70, "<b>VinDr-CXR-VQA</b><br>PNG 1024 px từ DICOM + câu hỏi + đáp án + box bác sĩ", "neutral", ""),
     ("a1", 40, 175, 270, 70, "<b>Chuẩn hoá dữ liệu</b><br>data/processed · split_manifest.json (hash của split)", "neutral", ""),
     ("a_train", 40, 280, 270, 90, "<b>TRAIN · 3.735 ảnh</b><br>train mọi model, tăng cường, chạy teacher", "train", ""),
     ("a_val", 40, 400, 270, 320, "<b>VAL · 659 ảnh</b>", "val", "top"),
@@ -71,10 +71,10 @@ NODES = [
     # 3. training
     ("c0", 700, 80, 350, 80, "<b>Giai đoạn 0 · Detector Faster R-CNN</b><br>train trên box train → detector.pt<br>(cũng là baseline B7)", "train", ""),
     ("c_reg", 700, 185, 350, 95, "<b>Dựng vùng</b> (build_regions)<br>train: box bác sĩ đã gộp → regions_train.json<br>val/test: box detector → regions_{split}.json<br>+ vùng giải phẫu A_* (phổi, tim)", "train", ""),
-    ("c1", 700, 305, 350, 110, "<b>Giai đoạn 1 · Nhánh quyết định (student)</b><br>ảnh 224 px + câu hỏi + vùng<br>→ yes/no, finding, side, count, pointer<br>+ C1–C3, AT1, AT2 khi bật · decision_stage1.pt", "train", ""),
-    ("c_t", 700, 440, 350, 95, "<b>Teacher MedGemma 1.5 4B + adapter</b><br>KD-R: che từng vùng, đo điểm giảm → π<sup>T</sup><br>KD-C: câu khẳng định → cache", "teacher", ""),
-    ("c_g", 700, 560, 350, 80, "<b>Cổng (gate)</b><br>w = 1[teacher đúng] · 1[margin ≥ 0,5] · c<br>c đã hiệu chỉnh nhiệt độ", "teacher", ""),
-    ("c2", 700, 665, 350, 95, "<b>Giai đoạn 2 · Student + KD-R</b><br>loss gốc + w · KL(π<sup>T</sup> ‖ π<sup>S</sup>) + faithfulness<br>đối chứng: bản “Không KD” · decision_stage2.pt", "train", ""),
+    ("c1", 700, 305, 350, 110, "<b>Giai đoạn 1 · Nhánh quyết định (student)</b><br>ảnh PNG + câu hỏi + vùng<br>→ yes/no, finding, side, count, pointer<br>+ C1–C3, AT1, AT2 khi bật · decision_stage1.pt", "train", ""),
+    ("c_t", 700, 440, 350, 95, "<b>Teacher MedGemma 4B-it + adapter VinDr</b><br>KD-R: che từng vùng → π<sup>T</sup>; che thêm K=2 vùng đối chứng<br>cùng cỡ → π<sup>T</sup><sub>matched</sub> · KD-C: câu khẳng định", "teacher", ""),
+    ("c_g", 700, 560, 350, 80, "<b>Cổng + kiểm tra độ nhạy, riêng từng tín hiệu</b><br>w = 1[teacher đúng] · 1[margin ≥ 0,5] · c (c hiệu chỉnh)<br>+ đo sụt khi chỉ che vùng đối chứng", "teacher", ""),
+    ("c2", 700, 665, 350, 95, "<b>Giai đoạn 2 · Student + KD-R</b><br>loss gốc + w · KL(π<sup>T</sup> ‖ π<sup>S</sup>) + faithfulness<br>3 bản: che thường · che có đối chứng (kdrm) · Không KD", "train", ""),
     ("c3", 700, 785, 350, 90, "<b>Giai đoạn 3 · Verifier + Generator</b><br>verifier (luật + học) kiểm tra câu khẳng định<br>generator S (flan-T5) viết lời giải thích", "train", ""),
     # 4. tuning
     ("d1", 1110, 305, 220, 90, "<b>Dự đoán trên VAL</b><br>decision_val.jsonl", "tune", ""),
@@ -87,7 +87,7 @@ NODES = [
     ("e_b", 1380, 395, 380, 70, "<b>Baseline</b><br>B7 (detector) · MedGemma pretrained · B4 (MedGemma fine-tune)", "test", ""),
     ("e4", 1380, 490, 380, 115, "<b>Bộ trust</b> (trust build, dựng từ TEST)<br>P · diễn đạt lại bằng mẫu câu heldout · 2.468<br>X · hỏi chéo loại về cùng bệnh · 3.366<br>N · ghép ảnh sai · 617 &nbsp;·&nbsp; F · lật ảnh · 392", "test", ""),
     ("e5", 1380, 630, 380, 110, "<b>Chỉ số trust</b><br>Acc-P · Cons-P · Cons-X<br>Blind rate (càng thấp càng tốt) · Box–answer agree<br>Flip-equiv · Shortcut gap (che nhãn vùng lúc test)", "test", ""),
-    ("e6", 1380, 765, 380, 110, "<b>Ablation</b> · 15 dòng + full+KD-R<br>mỗi dòng: tăng cường → train → tune → test → chấm<br>→ reports/ablation_table.md", "test", ""),
+    ("e6", 1380, 765, 380, 110, "<b>Ablation</b> · 15 dòng + 4 dòng KD-R (2×2)<br>{base, full} × {che thường, che có đối chứng}<br>mỗi dòng: train → tune → test → chấm → ablation_table.md", "test", ""),
 ]
 
 # (src, dst, kind, label, waypoints) ; kind: "down" (bottom→top) or "right" (right→left)

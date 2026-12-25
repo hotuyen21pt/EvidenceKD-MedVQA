@@ -36,7 +36,9 @@ SID = "02957c14fee52ac6d0617e6d86275a25_0"
 #: Network outputs for the figures that need one. Not measured — no run has finished.
 DEMO = {
     # teacher-forced log p(a*) on the original image and with each region blacked out
-    "teacher_logp": {"orig": -0.35, "R01": -0.48, "R02": -1.62, "R03": -0.55, "R04": -0.41},
+    "teacher_logp": {"orig": -0.35, "R01": -0.95, "R02": -1.62, "R03": -0.55, "R04": -0.41},
+    # the same, with a same-size CONTROL box blacked out instead (matched-control KD-R)
+    "control_logp": {"R01": -0.85, "R02": -0.45, "R03": -0.50, "R04": -0.38},
     "tau": 1.0,
     "yes": 0.91, "finding": 0.88, "pointer": [0.07, 0.71, 0.09, 0.05, 0.08],   # R01..R04, NO_SUPPORT
 }
@@ -109,7 +111,7 @@ def collect() -> dict:
 
 # --------------------------------------------------------------- figures
 def xr(image_id, ow, oh, boxes, *, size=210, flip=False, title=None, caption=None):
-    """The real 224 px PNG with boxes in ORIGINAL pixels drawn on it (x and y scale apart)."""
+    """The real PNG (the local 224 px copy) with boxes in ORIGINAL pixels drawn on it (x and y scale apart)."""
     sx, sy = size / ow, size / oh
     tf = f' transform="translate({size + 2},0) scale(-1,1)"' if flip else ""
     p = [f'<svg viewBox="0 0 {size + 2} {size + 2}" width="{size + 2}" height="{size + 2}">',
@@ -164,17 +166,17 @@ def chip(text, color):
 def overview_svg() -> str:
     """Every step as one row: what goes in (left), the step, what comes out (right)."""
     rows = [
-        ("1", "Dữ liệu VinDr", "data", "VinDR-CXR-VQA: jsonl, images.json, PNG 224", "data/processed/{train,val,test}.jsonl"),
+        ("1", "Dữ liệu VinDr", "data", "VinDR-CXR-VQA: jsonl, images.json, PNG 1024", "data/processed/{train,val,test}.jsonl"),
         ("2", "GĐ0 · Detector", "student", "PNG + CSV hộp bác sĩ, COCO weights", "detector.pt · detections_{val,test}.json"),
         ("3", "Vùng · nhãn · tăng cường", "data", "processed, detections, anatomy weights", "derived/regions_*, labels_train, augment_train"),
         ("4", "Self-test oracle", "data", "đáp án mẫu + regions_*_annotation", "P = 1,0 · IoU≥0,5 ≈ 100 % (kiểm tra)"),
-        ("5", "GĐ1 · Decision branch", "student", "ảnh 224, vùng, câu hỏi, labels_train", "decision_stage1.pt · decision_*.jsonl · thresholds"),
-        ("6", "Teacher MedGemma", "teacher", "MedGemma + adapter VinDr, regions_train", "cache/kd_r/*.jsonl · cache/kd_c/*.jsonl"),
-        ("7", "GĐ2 · KD-R + faithfulness", "student", "decision_stage1.pt + cache/kd_r", "decision_stage2.pt · kd_r_gate.json"),
+        ("5", "GĐ1 · Decision branch", "student", "ảnh PNG, vùng, câu hỏi, labels_train", "decision_stage1.pt · decision_*.jsonl · thresholds"),
+        ("6", "Teacher MedGemma", "teacher", "MedGemma 4B + adapter, vùng + vùng đối chứng", "cache/kd_r (pi_t, pi_t_matched) · kd_c"),
+        ("7", "GĐ2 · KD-R + faithfulness", "student", "decision_stage1.pt + cache/kd_r", "stage2 che thường + có đối chứng"),
         ("8", "GĐ3 · Verifier · Generator", "explain", "cache/kd_c, flan-T5", "verifier.pt · generator_s/final"),
         ("9", "Baseline MedGemma", "eval", "MedGemma (± adapter), split test", "preds của pretrained và B4"),
         ("10", "Suy luận + chấm", "eval", "decision_*.jsonl, regions_*, generator", "pipeline_*.jsonl · preds_*.jsonl · Bảng"),
-        ("11", "Trustworthy", "trust", "split test, checkpoint của từng dòng", "trust_test_*.json · ablation_table.md"),
+        ("11", "Trustworthy", "trust", "split test, checkpoint của từng dòng", "ablation 15 + 4 dòng KD-R"),
         ("12", "Phục vụ một ảnh", "explain", "ảnh tải lên + câu hỏi", "JSON: answer, box, evidence"),
     ]
     W, rh = 700, 33
@@ -224,8 +226,8 @@ def arch_svg() -> str:
                      f'font-family="Consolas,monospace">{e(label)}</text>')
 
     S = C["student"]
-    box(6, 20, 110, 44, "Ảnh X-quang", "3×224×224", C["data"], True)
-    box(6, 84, 110, 44, "Hộp vùng", "R01..R08 + A_* (224 px)", C["data"], True)
+    box(6, 20, 110, 44, "Ảnh X-quang", "PNG gốc → 512 trong model", C["data"], True)
+    box(6, 84, 110, 44, "Hộp vùng", "R01..R08 + A_* (pixel gốc)", C["data"], True)
     box(6, 206, 110, 44, "Câu hỏi", "≤ 32 token", C["data"], True)
     box(150, 20, 120, 56, "Backbone detector", "FPN, đóng băng|(từ GĐ0)", S)
     box(150, 90, 120, 70, "Token vùng", "RoIAlign 7×7: hộp + hộp ×1,5|+ loại vùng + nhãn bệnh|+ toạ độ → 256", S)
@@ -443,7 +445,8 @@ def build_body(d) -> str:
 Một câu hỏi thật của bộ dữ liệu được theo suốt tài liệu.</p>
 <div class="note"><b>Chưa có kết quả train nào.</b> Mọi hình về dữ liệu (hộp, vùng, nhãn, câu tăng cường, dữ kiện, mệnh đề, bộ test)
 được tính bằng chính code của repo trên bản ghi thật. Những con số cần mô hình đã train (xác suất, log-prob của teacher)
-chưa có, nên được đánh dấu <span class="demo">MINH HOẠ</span>.</div>
+chưa có, nên được đánh dấu <span class="demo">MINH HOẠ</span>. Ảnh trong hình là bản PNG 224 px có trên máy; trên Kaggle
+notebook mặc định dùng PNG cạnh dài 1024 px dựng từ DICOM (<code>USE_DICOM = True</code>), đúng ảnh baseline VinDr train và chấm.</div>
 
 <h2>1. Bài toán trong một hình</h2>
 <div class="figs">
@@ -480,14 +483,14 @@ Trustworthy: câu hỏi, ảnh, hộp và đáp án phải khớp nhau.</p>
     A(step_head(1, "data", "Dữ liệu vào", "đọc bộ VinDr-CXR-VQA đã dựng sẵn (không dựng lại) thành hai loại bản ghi: "
                 "<code>VQASample</code> (một câu hỏi) và <code>ImageRecord</code> (một ảnh)."))
     A(f"""<p><b>Vì sao:</b> <code>data/processed/</code> giống từng byte với repo VinDr (test kiểm bằng sha256), nên Bảng 4–6 chấm đúng trên
-tập ảnh paper VinDr đã chấm. Hộp luôn lưu ở <b>pixel ảnh gốc</b>; đổi sang 224 px bằng <code>fx = resized_width / width</code>.</p>
+tập ảnh paper VinDr đã chấm. Hộp luôn lưu ở <b>pixel ảnh gốc</b>; đổi sang kích thước PNG bằng <code>fx = png_width / width</code>.</p>
 <div class="figs">{xr(rec.image_id, rec.width, rec.height, [pub, fix], title="Hai hộp của cùng một câu hỏi",
     caption=f"Hộp công bố (đỏ) thật ra là hộp của <i>Aortic enlargement</i>: <code>box_label_consistent = {s.box_label_consistent}</code>. "
             "Khoảng 60% câu hỏi bị lỗi này. Repo chỉ dùng hộp đã sửa (xanh) để giám sát.")}
 <div style="flex:1;min-width:320px"><div class="ph">Bản ghi <code>VQASample</code> (rút gọn, dữ liệu thật)</div>
 <pre>sample_id        {e(s.sample_id)}
 image_id         {e(s.image_id)}
-size             {rec.width}×{rec.height} px gốc → 224×224
+size             {rec.width}×{rec.height} px gốc → PNG cạnh dài 1024 (hoặc 224)
 type             {e(s.type)}
 question         {e(s.question)}
 answer           {e(s.answer[:100])}…
@@ -499,7 +502,7 @@ bbox_fixed_orig  {[round(v) for v in s.bbox_fixed_orig]}   ← đã sửa</pre>
 boxes_fused  {len(rec.boxes_fused)} hộp đồng thuận, gộp ở IoU 0,3, kèm n_raters
 split, in_val, labels_majority, labels_union</pre></div></div>""")
     A(io_block(["<code>../VinDR-CXR-VQA/data/processed/{train,val,test}.jsonl</code>", "<code>images.json</code> (hộp từng bác sĩ + hộp gộp)",
-                "PNG 224 px trong <code>../VinDR-CXR-VQA/dataset</code>"],
+                "PNG 1024 px dựng từ DICOM (<code>USE_DICOM = True</code>) hoặc PNG 224 px trong <code>../VinDR-CXR-VQA/dataset</code>"],
                ["<code>data/processed/</code> (bản sao giống từng byte)", "<code>reports/split_manifest.json</code> (hash của split)",
                 f"Trong bộ nhớ: {vnint(d['n_train'])} câu train; val 659 ảnh; test 300 ảnh"]))
     A('<p class="cmd">Lệnh: <code>python scripts/build_data.py</code> · Module: <code>data/vindr_processed.py</code></p></div>')
@@ -511,7 +514,7 @@ split, in_val, labels_majority, labels_union</pre></div></div>""")
     A(step_head(2, "student", "Giai đoạn 0 — Detector", "train Faster R-CNN R50-FPN (khởi tạo COCO) tìm hộp của 14 bệnh. "
                 "Lúc test, hộp detector là <b>vùng ứng viên</b> cho mọi bước sau."))
     A(f"""<p><b>Vì sao:</b> lúc dùng thật không có hộp bác sĩ; student phải trả lời trên vùng tự tìm. Riêng detector cũng là baseline
-<b>B7</b>: lấy hộp điểm cao nhất theo tên bệnh trong câu hỏi rồi chấm Bảng 4–6. Ảnh 224 px được phóng lên 512 px và chuẩn hoá
+<b>B7</b>: lấy hộp điểm cao nhất theo tên bệnh trong câu hỏi rồi chấm Bảng 4–6. Ảnh PNG được đưa về 512 px và chuẩn hoá
 ImageNet <i>bên trong</i> mô hình. Ảnh val/test bị loại khỏi tập train (có assert). Detector không bao giờ lật ảnh.</p>
 <div class="figs">{xr(rec.image_id, rec.width, rec.height, raw, title="Hộp từng bác sĩ (nét đứt)")}
 {xr(rec.image_id, rec.width, rec.height, fused, title="Hộp gộp = nhãn detector học", caption="Gộp ở IoU 0,3; nhãn trên hộp là số bác sĩ (BS) cùng khoanh.")}
@@ -524,10 +527,10 @@ ImageNet <i>bên trong</i> mô hình. Ảnh val/test bị loại khỏi tập tr
      "score": …,
      "bbox_224": [x0,y0,x1,y1],
      "bbox_orig": [x0,y0,x1,y1]}}, …]}}}}</pre></div></div>""")
-    A(io_block(["PNG 224 px + CSV hộp bác sĩ của VinDr (chỉ ảnh train)", "<code>weights/fasterrcnn_resnet50_fpn_coco-*.pth</code>",
+    A(io_block(["PNG + CSV hộp bác sĩ của VinDr (chỉ ảnh train)", "<code>weights/fasterrcnn_resnet50_fpn_coco-*.pth</code>",
                 "<code>configs/detector.yaml</code>"],
                ["<code>outputs/detector/detector.pt</code>, <code>checkpoint-{epoch}.pt</code>, <code>train_log.jsonl</code>",
-                "<code>outputs/detections_{val,test}.json</code>: class_name, score, bbox_224, bbox_orig",
+                "<code>outputs/detections_{val,test}.json</code>: class_name, score, bbox_224 (toạ độ PNG, tên giữ từ bản cũ), bbox_orig",
                 "<code>reports/stage0_{split}_b7.json</code>: mAP, Grounding@IoU, bảng VinDr của B7"]))
     A('<p class="cmd">Lệnh: <code>python -m evidencekd.models.detector train --config configs/detector.yaml --resume auto</code> → '
       '<code>… predict --split test</code> → <code>python -m evidencekd.eval.stage0</code></p></div>')
@@ -617,7 +620,7 @@ Không có mẫu âm thì head Yes/No gần như chỉ thấy đáp án Yes. Fil
 <p>C1 và C3 cần <b>cặp câu</b>: với xác suất <code>consistency.pair_p</code>, mỗi mẫu kèm một mẫu “bạn” cùng câu gốc. Bạn là bản T1/T2
 (<code>pair_kind</code> = para/qtype, cùng ảnh, dùng lại token vùng) hoặc bản T5 (mismatch, ảnh khác, chạy đầy đủ).
 <code>predict --dump-attention</code> xuất ma trận attention để vẽ hình; <code>--flip</code> và <code>--no-class-emb</code> dùng cho bộ test trust.</p>""")
-    A(io_block(["Ảnh 224 px (3×224×224, giá trị 0–1)", "<code>regions_train.json</code> (lúc test: <code>regions_{split}.json</code>)",
+    A(io_block(["Ảnh PNG (3×H×W, giá trị 0–1; cạnh dài 1024 khi USE_DICOM)", "<code>regions_train.json</code> (lúc test: <code>regions_{split}.json</code>)",
                 "<code>labels_train.jsonl</code>, <code>negatives.jsonl</code>, <code>augment_train.jsonl</code>",
                 "<code>outputs/detector/detector.pt</code> (backbone, đóng băng)", "<code>configs/decision.yaml</code> hoặc <code>decision_trust.yaml</code>"],
                ["<code>outputs/decision/decision_stage1.pt</code>, <code>checkpoint-s1-{epoch}.pt</code>, <code>vocab.json</code>, <code>train_log_stage1.jsonl</code>",
@@ -632,8 +635,31 @@ Không có mẫu âm thì head Yes/No gần như chỉ thấy đáp án Yes. Fil
     masked = "".join(xr(rec.image_id, rec.width, rec.height, [{"xyxy": xyxy(r.box), "mask": True}], size=104,
                         title=f"che {r.id}", caption=f"log p {vn(lp[r.id], 2)} · sụt {vn(rel[k], 2)}")
                      for k, r in enumerate(fr))
+    from evidencekd.kd.kd_r import control_boxes, kd_r_signals
+    thorax = next((r.box for r in rs.anatomy_regions if r.id == "A_thorax"), None)
+    ctrl = {r.id: control_boxes(r.box, avoid=[q.box for q in fr], area=thorax, width=rec.width, height=rec.height, k=2,
+                                seed=f"{s.sample_id}:{r.id}") for r in fr}
+    sig = kd_r_signals(lp["orig"], [lp[r.id] for r in fr], [[DEMO["control_logp"][r.id]] for r in fr],
+                       r_null=0.0, tau=DEMO["tau"])
+    big = max(fr, key=lambda r: r.box.area)
+    t0 = rs.by_id(tgt[0])
+    ctrl_fig = "".join([
+        xr(rec.image_id, rec.width, rec.height,
+           [{"xyxy": xyxy(r.box), "color": C["ok"] if r.id in tgt else C["teacher"], "tag": r.id, "w": 1.8} for r in fr]
+           + [{"xyxy": xyxy(b), "color": C["ok"] if r.id in tgt else C["teacher"], "dash": "3 2", "w": 1.2}
+              for r in fr for b, _ in ctrl[r.id]],
+           size=150, title="Vùng (liền) và vùng đối chứng (đứt)",
+           caption="Tính thật bằng <code>control_boxes</code>: cùng cỡ, trong lồng ngực, không chồng hộp bệnh nào."),
+        xr(rec.image_id, rec.width, rec.height, [{"xyxy": xyxy(t0.box), "mask": True}], size=104, title=f"che {t0.id}",
+           caption=f"sụt {vn(lp['orig'] - lp[t0.id], 2)}"),
+        xr(rec.image_id, rec.width, rec.height, [{"xyxy": xyxy(ctrl[t0.id][0][0]), "mask": True}], size=104,
+           title=f"che đối chứng {t0.id}", caption=f"sụt {vn(lp['orig'] - DEMO['control_logp'][t0.id], 2)}"),
+        xr(rec.image_id, rec.width, rec.height, [{"xyxy": xyxy(big.box), "mask": True}], size=104, title=f"che {big.id} (to nhất)",
+           caption=f"sụt {vn(lp['orig'] - lp[big.id], 2)}"),
+        xr(rec.image_id, rec.width, rec.height, [{"xyxy": xyxy(ctrl[big.id][0][0]), "mask": True}], size=104,
+           title=f"che đối chứng {big.id}", caption=f"sụt {vn(lp['orig'] - DEMO['control_logp'][big.id], 2)}")])
     A(step_head(6, "teacher", "Teacher MedGemma — tạo KD-R và KD-C",
-                "MedGemma-1.5-4B + adapter LoRA của VinDr (nạp qua chính code suy luận của VinDr) tạo hai loại “bài giảng” cho student. "
+                "MedGemma 4B-it (base của adapter VinDr; notebook từ chối bản 1.5) + adapter LoRA của VinDr (nạp qua chính code suy luận của VinDr) tạo hai loại “bài giảng” cho student. "
                 "Chạy theo shard, có ngân sách thời gian, phiên sau chạy tiếp."))
     A(f"""<h4>6a. KD-R: che từng vùng, xem teacher mất tự tin bao nhiêu <span class="demo">SỐ MINH HOẠ</span></h4>
 <p>Với mỗi câu train, tính log-xác suất teacher gán cho đáp án đúng <code>a*</code> trên ảnh gốc và trên ảnh <b>tô đen từng vùng</b>.
@@ -645,38 +671,65 @@ với ô null r<sub>∅</sub> = 0. Teacher cũng sinh câu trả lời tự do �
 <div style="flex:1;min-width:260px;font-size:8.5pt"><p>Che <code>R02</code> (vùng đích) làm teacher mất tự tin nhiều nhất, nên π<sup>T</sup> dồn vào R02.
 Phần đặt lên R03 (cũng là Pleural thickening nhưng không phải vùng đích) là <b>tri thức thêm</b> mà KD-R truyền cho student.</p>
 <p>Mặc định chạy trên nửa số ảnh train (<code>KD_R_SUBSET = 0.5</code>), tối đa 8 vùng mỗi câu.</p></div></div>
-<h4>6b. KD-C: lời giải thích của teacher, lọc từng mệnh đề</h4>
+<h4>6b. KD-R che có đối chứng: trừ phần sụt do chính ô đen <span class="demo">SỐ MINH HOẠ</span></h4>
+<p><b>Vấn đề:</b> MedGemma chưa từng thấy X-quang có ô đen, nên có thể kém tự tin chỉ vì ảnh có ô lạ, dù vùng bị che chẳng chứa gì.
+Phần sụt này lớn dần theo kích thước vùng. <b>Cách sửa:</b> với mỗi vùng i, che thêm K = <code>kd_r.control_k</code> (mặc định 2) vùng đối chứng
+cùng cỡ ở chỗ không có bệnh, rồi lấy r<sub>i</sub> = max(0, sụt<sub>i</sub> − trung bình sụt đối chứng). Hai lần che cùng chịu nhiễu “ảnh có ô lạ”,
+nên trừ đi thì nhiễu triệt tiêu. Teacher chạy <b>một lần</b>, cache giữ cả hai tín hiệu: <code>pi_t</code> (che thường) và <code>pi_t_matched</code>.</p>
+<div class="figs">{ctrl_fig}</div>
+<div class="figs"><div><div class="ph">π<sup>T</sup> che thường</div>
+{hbars(sig["pi_t"], [r.id for r in fr] + ["r∅"], colors=[C["teacher"]] * len(fr) + [C["mute"]], width=260, vmax=1.0)}</div>
+<div><div class="ph">π<sup>T</sup> che có đối chứng</div>
+{hbars(sig["pi_t_matched"], [r.id for r in fr] + ["r∅"], colors=[C["teacher"]] * len(fr) + [C["mute"]], width=260, vmax=1.0)}</div>
+<div style="flex:1;min-width:200px;font-size:8.4pt"><p>Vùng đối chứng được chọn ngẫu nhiên nhưng cố định theo <code>sample_id:region_id</code>,
+nên chạy lại vẫn ra đúng vùng đó. Không tìm được chỗ trống thì lấy chỗ chồng ít nhất và ghi tỉ lệ chồng vào <code>control_overlap</code>.</p>
+<p>Chi phí: số lần chạy teacher ở KD-R tăng khoảng (1 + K) lần. <code>KD_R_CONTROL_K = 0</code> trên Kaggle để tắt.</p></div></div>
+<p>Trong ví dụ, che vùng to {big.id} làm teacher sụt {vn(lp['orig'] - lp[big.id], 2)}, nhưng che một ô <b>cùng cỡ ở chỗ không có bệnh</b>
+cũng sụt {vn(lp['orig'] - DEMO['control_logp'][big.id], 2)}: phần lớn độ sụt là do ô đen. Che thường cho {big.id}
+{vn(sig['pi_t'][fr.index(big)], 2)} khối lượng, che có đối chứng chỉ còn {vn(sig['pi_t_matched'][fr.index(big)], 2)}.
+<b>Cần lưu ý:</b> trừ đối chứng làm mọi r<sub>i</sub> nhỏ lại, nên phân bố phẳng hơn, gần ô null hơn. Khối lượng trên vùng đích có thể giảm,
+và ít mẫu qua cổng m ≥ δ hơn. Bảng 2×2 ở bước 11 sẽ đo xem tổng thể có tốt hơn không.</p>
+<h4>6c. KD-C: lời giải thích của teacher, lọc từng mệnh đề</h4>
 <p>Teacher nhận câu hỏi, đáp án mẫu và bảng dữ kiện, sinh 3 đoạn giải thích. Repo tách thành mệnh đề theo ngữ pháp
 <code>&lt;obs facts=…&gt; … [Rxx] &lt;/obs&gt;</code>; verifier luật chỉ giữ mệnh đề <i>supported</i>. Bảng dữ kiện của câu đang theo (tính thật):</p>
 <pre>{e(x['facts'])}</pre>""")
-    A(io_block(["MedGemma-1.5-4B (Kaggle Models) + <code>medgemma-lora.zip</code> (adapter VinDr)", "câu train, <code>derived/regions_train.json</code>",
+    A(io_block(["MedGemma 4B-it (Kaggle Models, <code>google/medgemma-4b-it</code>) + adapter VinDr", "câu train, <code>derived/regions_train.json</code>",
                 "<code>configs/teacher.yaml</code>"],
                ["<code>cache/kd_r/shard-XXXX.jsonl</code>: sample_id, region_ids, a_star, logp_original, logp_masked[n], relevance[n], pi_t[n+1], "
-                "teacher_answer, teacher_correct, confidence_raw",
+                "teacher_answer, teacher_correct, confidence_raw; khi có đối chứng thêm logp_control[n][K], control_drop[n], "
+                "relevance_matched[n], pi_t_matched[n+1], control_overlap[n]",
                 "<code>cache/kd_c/shard-XXXX.jsonl</code>: question, answer, facts, region_ids, raw_rationales[3], kept, n_kept_observations",
                 "<code>cache/kd_c/report-XXXX.json</code>: tỉ lệ giữ, lý do bỏ"]))
     A('<p class="cmd">Lệnh: <code>python -m evidencekd.teacher.kd_r_targets --config configs/teacher.yaml --shard i --n-shards N</code>, '
-      'tương tự cho <code>kd_c_targets</code> · Công tắc: <code>RUN_TEACHER</code>, <code>TEACHER_BUDGET_MIN</code>, <code>KD_R_SUBSET</code></p></div>')
+      'tương tự cho <code>kd_c_targets</code> · Công tắc: <code>RUN_TEACHER</code>, <code>TEACHER_BUDGET_MIN</code>, <code>KD_R_SUBSET</code>, '
+      '<code>KD_R_CONTROL_K</code></p></div>')
 
     # ---------------------------------------------------------------- step 7
     A(step_head(7, "student", "Giai đoạn 2 — KD-R và faithfulness", "train tiếp decision branch từ checkpoint giai đoạn 1, "
                 "thêm hai loss: học theo π<sup>T</sup> của teacher (chỉ trên mẫu qua cổng) và faithfulness."))
     A(f"""<h4>7a. Cổng chọn mẫu</h4>{gate_svg(None)}
-<p>Nhiệt độ T được fit trên cache để độ tin cậy của teacher được hiệu chỉnh; ECE trước/sau ghi vào <code>reports/kd_r_gate.json</code>.</p>
-<h4>7b. Kiểm tra độ nhạy (điều kiện để dùng KD-R)</h4>
+<p>Nhiệt độ T được fit trên cache để độ tin cậy của teacher được hiệu chỉnh; ECE trước/sau ghi vào <code>reports/kd_r_gate.json</code>.
+Cổng tính <b>riêng cho từng tín hiệu</b>, vì khối lượng trên vùng đích khác nhau: che thường ghi <code>mass, weight, gate_reason</code>,
+che có đối chứng ghi <code>mass_matched, weight_matched, gate_reason_matched</code>.</p>
+<h4>7b. Kiểm tra độ nhạy (điều kiện để dùng KD-R), cho từng tín hiệu</h4>
 <p>Teacher phải thật sự phản ứng khi che vùng đích (khoảng tin cậy 95% của độ sụt &gt; 0) <b>và</b> đặt hơn 5% khối lượng ra ngoài vùng đích.
-Không đạt thì bỏ KD-R: giai đoạn 2 chạy không có KD-R, và phải ghi rõ khi báo cáo.</p>
+Tín hiệu nào không đạt thì bị bỏ. <code>reports/kd_r_sensitivity.json</code> còn ghi <code>control_drop_target</code>: mức sụt khi <b>chỉ che vùng
+đối chứng</b>, tức là đo thẳng phần nhiễu do ô che. Đặt cạnh <code>mean_drop_target</code>, con số này cho thấy nhiễu chiếm bao nhiêu.</p>
 <h4>7c. Hai loss mới</h4>
 <ul><li><b>KD-R</b>: KL(π<sup>T</sup> ‖ π<sup>student</sup>), nhân trọng số cổng w. Chỉ áp lên mẫu có <code>region_ids</code> trong cache khớp với vùng của mẫu.</li>
 <li><b>Faithfulness</b>: che <i>token</i> của từng vùng trong evidence encoder, đo logit của bệnh được hỏi sụt bao nhiêu → π<sup>cf</sup>;
 kéo pointer về π<sup>cf</sup>. Ý nghĩa: vùng pointer chỉ phải là vùng mô hình thật sự dựa vào.</li></ul>
-<p>Song song chạy dòng đối chứng <b>“Không KD”</b>: cùng lịch, cùng faithfulness, chỉ bỏ KD-R (dùng cho Bảng E).</p>""")
+<p>Giai đoạn 2 chọn tín hiệu bằng <code>kd_r.signal: occlusion | matched</code>. Notebook chạy <b>cả hai</b> khi cả hai qua kiểm tra:
+hệ thống chính dùng che thường (<code>outputs/decision/</code>), bản che có đối chứng ở <code>outputs/decision_kdrm/</code> (tag <code>kdrm</code>).
+Song song chạy dòng đối chứng <b>“Không KD”</b>: cùng lịch, cùng faithfulness, chỉ bỏ KD-R. Ba dòng này cùng vào Bảng E và Bảng 4–6.</p>""")
     A(io_block(["<code>decision_stage1.pt</code>, <code>vocab.json</code> (dùng lại, không dựng lại)", "<code>cache/kd_r/*.jsonl</code>"],
-               ["<code>cache/kd_r</code>: mỗi dòng thêm mass, confidence, weight, gate_reason",
+               ["<code>cache/kd_r</code>: mỗi dòng thêm confidence, mass, weight, gate_reason (+ *_matched)",
+                "<code>reports/kd_r_sensitivity.json</code>: n, mean_drop_target, ci95, sensitive, control_drop_target, matched{…}",
                 "<code>reports/kd_r_gate.json</code>: n, passed, teacher_wrong, mass_below_delta, temperature, ece_raw, ece_calibrated, retention",
                 "<code>outputs/decision/decision_stage2.pt</code>, <code>decision_{val,test}.jsonl</code>, <code>thresholds.json</code>",
-                "<code>outputs/decision_nokd/</code> + <code>decision_*_nokd.jsonl</code> (đối chứng)"]))
-    A('<p class="cmd">Lệnh: <code>kd_r_targets --gate</code> → <code>kd_r_targets --sensitivity</code> (mã thoát 1 = không nhạy) → '
+                "<code>outputs/decision_kdrm/</code> + <code>decision_*_kdrm.jsonl</code> (che có đối chứng)",
+                "<code>outputs/decision_nokd/</code> + <code>decision_*_nokd.jsonl</code> (Không KD)"]))
+    A('<p class="cmd">Lệnh: <code>kd_r_targets --gate</code> → <code>kd_r_targets --sensitivity</code> [--signal matched] (mã thoát 1 = không nhạy) → '
       '<code>decision_branch train --stage 2 --init decision_stage1.pt</code></p></div>')
 
     # ---------------------------------------------------------------- step 8
@@ -724,7 +777,7 @@ B9 (mẫu câu đầy đủ), S, L.</p></div></div>""")
         ["A", "Yes/No F1, macro-F1 bệnh, độ chính xác bên, MAE số lượng", "<code>eval/tables_spec.py</code>"],
         ["B", "Grounding@0,5, mIoU, đúng đáp án và đúng hộp", "<code>eval/tables_spec.py</code>"],
         ["C", "Supported-claim precision, citation P/R, độ phủ, tỉ lệ mâu thuẫn, độ gọn", "<code>eval/tables_spec.py</code>"],
-        ["E", "Ablation chưng cất: KD-R đầy đủ / không chọn lọc / chỉ c / chỉ m / cổng ngẫu nhiên / Không KD", "notebook mục 6"],
+        ["E", "Ablation chưng cất: KD-R che thường / che có đối chứng / không chọn lọc / chỉ c / chỉ m / cổng ngẫu nhiên / Không KD", "notebook mục 6"],
         ["F", "ECE, latency; che vùng được trích có đổi đáp án nhiều hơn 4 đối chứng không", "<code>eval/faithfulness.py</code>"],
     ]))
     A(io_block(["<code>outputs/decision_{split}.jsonl</code>, <code>derived/regions_{split}.json</code>, <code>anatomy.json</code>, <code>background.json</code>",
@@ -771,11 +824,19 @@ hay “vẫn trả lời Yes dù ảnh không có bệnh”. Bộ test dựng t�
     ab = d["abl"]
     techs = list(ab.TECHNIQUES)
     grid = [[f"<b>{v}</b>"] + [("●" if t in on else "") for t in techs] for v, on in ab.VARIANTS.items()]
-    A("<h4>Bảng ablation: 15 dòng (lấy thẳng từ <code>eval/ablation.py</code>)</h4>")
+    A("<h4>Bảng ablation: 15 dòng giai đoạn 1 (lấy thẳng từ <code>eval/ablation.py</code>)</h4>")
     A(table(["Dòng"] + techs, grid, cls=' class="c"'))
+    kd = {n: (ab.EXTRA[n], ab.kd_r_signal(n)) for n in ab.EXTRA}
+    cell = lambda base, sig: next(f"<b>{n}</b>" for n, v in kd.items() if v == (base, sig))
+    A("<h4>Thêm 4 dòng KD-R: bảng 2×2 (giai đoạn 2, tiếp từ checkpoint của dòng gốc)</h4>")
+    A(table(["", "Che thường (occlusion)", "Che có đối chứng (matched)"], [
+        ["<b>Tách riêng</b>: tiếp từ <i>base</i>, chỉ đổi tín hiệu KD-R", cell("base", "occlusion"), cell("base", "matched")],
+        ["<b>Kết hợp</b>: tiếp từ <i>full</i>, đủ T1–T5, C1–C3, AT1–AT2", cell("full", "occlusion"), cell("full", "matched")],
+    ]))
+    A("<p>So cột phải với cột trái trả lời câu hỏi: <b>che có đối chứng có làm tốt hơn không</b>, khi đứng riêng và khi kết hợp. "
+      "Notebook chỉ chạy dòng của tín hiệu đã qua kiểm tra độ nhạy.</p>")
     A(f"""<p>Mọi dòng train giai đoạn 1, cùng seed, <b>cùng số bước tối ưu</b>, mỗi dòng tự tune ngưỡng. +C1 kèm T1 và +C3 kèm T5 vì cần cặp câu;
-ở full-aug, C1 và C3 vẫn bật nhưng không có cặp nên không tác dụng. Thêm dòng <b>full+KD-R</b> (giai đoạn 2 từ checkpoint của <i>full</i>)
-khi lần chạy chính dùng được KD-R. Mỗi dòng chạy {len(ab.STEPS)} bước: <code>{' → '.join(ab.STEPS)}</code>.
+ở full-aug, C1 và C3 vẫn bật nhưng không có cặp nên không tác dụng. Mỗi dòng chạy {len(ab.STEPS)} bước: <code>{' → '.join(ab.STEPS)}</code>.
 Mỗi bước xong để lại file đánh dấu; gần hết giờ phiên thì dừng (mã 124), phiên sau chạy tiếp.</p>""")
     A(io_block(["split test + <code>images.json</code>", "checkpoint của từng dòng; <code>regions_test.json</code>; <code>thresholds.json</code> của dòng đó"],
                ["<code>derived/trust_test.jsonl</code>, <code>trust_flip.jsonl</code>: group, variant, expect_yes, asked, gt_boxes",
@@ -803,18 +864,20 @@ flan-T5 (và <code>evidencekd-full.zip</code> của phiên trước nếu chạy
     A(table(["Mục notebook", "Bước", "Làm gì"], [
         ["0–1", "—", "Setup, config cho mọi giai đoạn, khôi phục output phiên trước"], ["2", "2", "Detector, dòng B7"],
         ["3", "3, 4", "Vùng, giải phẫu, mẫu âm, nhãn, tăng cường; self-test oracle"], ["4", "5", "Decision branch GĐ1, dự đoán, chọn ngưỡng"],
-        ["5", "6", "Teacher: KD-R, KD-C"], ["6", "7", "Cổng, kiểm tra độ nhạy, GĐ2, đối chứng Không KD"],
+        ["5", "6", "Teacher: KD-R (che thường + có đối chứng), KD-C"], ["6", "7", "Cổng và kiểm tra độ nhạy cho từng tín hiệu; GĐ2 che thường, che có đối chứng, Không KD"],
         ["7", "8", "Verifier học, generator S"], ["8", "9", "Baseline MedGemma pretrained, B4"],
-        ["9", "10", "Suy luận Proposed-S, chấm mọi bảng"], ["10", "11", "Bộ test trust, bảng ablation"],
+        ["9", "10", "Suy luận Proposed-S, chấm mọi bảng"], ["10", "11", "Bộ test trust, ablation 15 dòng + 4 dòng KD-R"],
         ["11", "—", "Lưu <code>evidencekd-full.zip</code> để phiên sau chạy tiếp"],
     ]))
     A(table(["Biến", "Mặc định", "Ý nghĩa"], [
         ["<code>SESSION_LIMIT_MIN</code>", "690", "Dừng ở 11 giờ 30 để ô lưu luôn chạy được"],
         ["<code>SMOKE</code>", "None", "Ví dụ 64: chạy thử cả chuỗi trên vài mẫu"],
+        ["<code>USE_DICOM</code>", "True", "Ảnh PNG 1024 px từ DICOM, đúng ảnh baseline VinDr; False = bộ 224 px cũ"],
         ["<code>RUN_TEACHER</code> / <code>KD_R_SUBSET</code> / <code>TEACHER_BUDGET_MIN</code>", "True / 0.5 / 420", "Teacher và ngân sách của nó"],
+        ["<code>KD_R_CONTROL_K</code>", "2", "Số vùng đối chứng mỗi vùng; 0 = chỉ che thường"],
         ["<code>RUN_BASELINES</code> / <code>RUN_NO_KD_CONTROL</code>", "True / True", "Baseline MedGemma, dòng Không KD"],
-        ["<code>RUN_ABLATION</code> / <code>ABLATION_STEPS</code> / <code>ABLATION_VARIANTS</code>", "False / None / None",
-         "Bảng ablation trust; None = số bước của 3 epoch trên tập gốc, mọi dòng"],
+        ["<code>RUN_ABLATION</code> / <code>ABLATION_STEPS</code> / <code>ABLATION_VARIANTS</code>", "True / None / None",
+         "Ablation 15 dòng + 4 dòng KD-R; None = số bước của 3 epoch trên tập gốc, mọi dòng"],
     ]))
     A("""<div class="info"><b>Lần đầu:</b> đặt <code>SMOKE = 64</code>, <code>RUN_ABLATION = True</code>, <code>ABLATION_VARIANTS = ["base", "full"]</code>
 để kiểm tra cả chuỗi chạy thông, rồi mới chạy đầy đủ.</div>""")
@@ -833,7 +896,8 @@ flan-T5 (và <code>evidencekd-full.zip</code> của phiên trước nếu chạy
         ["Tăng cường chỉ trên train; mẫu câu đo khác mẫu câu train", "Đo bằng câu đã thấy khi train thì số đẹp giả."],
     ]))
     A("""<h2>6. Tài liệu liên quan</h2><ul>
-<li><code>docs/MATH.pdf</code>: mọi công thức code tính, kèm <code>file:line</code> (trustworthy ở §6.10).</li>
+<li><code>docs/MATH.pdf</code>: mọi công thức code tính, kèm <code>file:line</code> (trustworthy ở §6.10, che có đối chứng ở §7.9).</li>
+<li><code>docs/FLOW.pdf</code> / <code>FLOW.drawio</code>: sơ đồ một trang: chia split, tăng cường, train, chọn ngưỡng, đánh giá.</li>
 <li><code>docs/PIPELINE_EXAMPLE.pdf</code>: một câu hỏi khác đi hết pipeline, có số minh hoạ chi tiết hơn.</li>
 <li><code>docs/RELATED_WORK.pdf</code>: so sánh với các bài gần đây, lỗ hổng nghiên cứu.</li>
 <li><code>docs/superpowers/specs/2026-12-09-trustworthy-consistency-design.md</code>: thiết kế phần trustworthy.</li></ul>

@@ -852,6 +852,7 @@ for name in ("detector", "decision", "teacher", "generator"):
         cfg["model"]["name"] = MEDGEMMA or cfg["model"]["name"]
         cfg["model"]["adapter"] = ADAPTER
         cfg["kd_r"]["subset_fraction"] = KD_R_SUBSET
+        cfg["kd_r"]["control_k"] = int(globals().get("KD_R_CONTROL_K", 2))
     if name == "generator":
         cfg["generator_s"]["model"] = GEN_S_MODEL or cfg["generator_s"]["model"]
         cfg["generator_l"]["model"] = MEDGEMMA or cfg["generator_l"]["model"]
@@ -1018,13 +1019,19 @@ else:
 FULL_STAGE2 = r'''
 FINAL_DEC = S1
 NOKD_DEC = ""          # the "Không KD" control of Table E, same stage-2 schedule
-KD_R_USED = False
+KDRM_DEC = ""          # stage 2 on the matched-control KD-R target (README "Che vùng có đối chứng")
+KD_R_USED = False      # plain occlusion target passed the sensitivity check (or the check is off)
+KD_RM_USED = False     # matched-control target passed it
 DEC_DIR_NOKD = os.path.join(OUT, "decision_nokd")
+DEC_DIR_KDRM = os.path.join(OUT, "decision_kdrm")
 
 # Stage 2 with lambda_kd_r = 0: pointer + faithfulness exactly as in the proposed
 # run, only the KD-R term removed -- the comparison Table E needs.
 _c = load_config(CFG["decision"]); _c["loss"]["lambda_kd_r"] = 0.0
 CFG["decision_nokd"] = os.path.join(WORK, "configs", "kaggle_decision_nokd.yaml"); dump_config(_c, CFG["decision_nokd"])
+# Same stage 2, KD-R target = matched-control occlusion (pi_t_matched / weight_matched in the cache)
+_c = load_config(CFG["decision"]); _c.setdefault("kd_r", {})["signal"] = "matched"
+CFG["decision_kdrm"] = os.path.join(WORK, "configs", "kaggle_decision_kdrm.yaml"); dump_config(_c, CFG["decision_kdrm"])
 
 def stage2(cfg_path, out_dir, suffix):
     ck = os.path.join(out_dir, "decision_stage2.pt")
@@ -1052,22 +1059,40 @@ if glob.glob(os.path.join(CACHE, "kd_r", "*.jsonl")):
     print(open(os.path.join(REPORTS, "kd_r_gate.json")).read())
     # spec §8 "Trước KD-R": the teacher must react to masking the target region and
     # put mass off-target; if not, KD-R leaves the method (no detector-ensemble teacher here)
+    # one check per signal; reports/kd_r_sensitivity.json also has control_drop_target,
+    # the drop from masking only a same-size control = the mask artifact itself
     sens_rc = sh("evidencekd.teacher.kd_r_targets", "--config", CFG["teacher"], "--sensitivity", check=False)
     KD_R_USED = sens_rc == 0 or not KD_R_REQUIRE_SENSITIVE
     if sens_rc != 0:
         print("!! teacher KHÔNG nhạy với che vùng (spec §8) -> "
-              + ("bỏ KD-R: giai đoạn 2 chạy không có KD-R; C1 chỉ còn KD-C" if not KD_R_USED
+              + ("bỏ KD-R che thường" if not KD_R_USED
                  else "KD_R_REQUIRE_SENSITIVE=False: vẫn dùng KD-R, phải ghi rõ khi báo cáo"))
+    _sens = json.load(open(os.path.join(REPORTS, "kd_r_sensitivity.json"), encoding="utf-8"))
+    if "matched" in _sens:
+        rcm = sh("evidencekd.teacher.kd_r_targets", "--config", CFG["teacher"], "--sensitivity", "--signal", "matched", check=False)
+        KD_RM_USED = rcm == 0 or not KD_R_REQUIRE_SENSITIVE
+        print(f"che có đối chứng: sụt khi che vùng đích {_sens['mean_drop_target']:.3f}, "
+              f"sụt khi chỉ che vùng đối chứng {_sens.get('control_drop_target', float('nan')):.3f} "
+              f"-> dùng: {KD_RM_USED}")
+    else:
+        print("cache không có vùng đối chứng (KD_R_CONTROL_K = 0) -> chỉ có KD-R che thường")
     if KD_R_USED:
         FINAL_DEC = stage2(CFG["decision"], DEC_DIR, "")
+        if KD_RM_USED:
+            KDRM_DEC = stage2(CFG["decision_kdrm"], DEC_DIR_KDRM, "_kdrm")
+    elif KD_RM_USED:
+        print("chỉ tín hiệu che có đối chứng qua kiểm tra -> hệ thống chính dùng nó")
+        FINAL_DEC = stage2(CFG["decision_kdrm"], DEC_DIR, "")
+    if KD_R_USED or KD_RM_USED:
         if RUN_NO_KD_CONTROL:
             NOKD_DEC = stage2(CFG["decision_nokd"], DEC_DIR_NOKD, "_nokd")
     else:
+        print("!! không tín hiệu KD-R nào qua kiểm tra -> giai đoạn 2 chạy không có KD-R; C1 chỉ còn KD-C")
         FINAL_DEC = stage2(CFG["decision_nokd"], DEC_DIR_NOKD, "")
 else:
     print("no KD-R cache -> stage 2 skipped; the stage-1 decision branch is evaluated")
-print("decision checkpoint for evaluation:", FINAL_DEC, "| KD-R used:", KD_R_USED,
-      "| Không-KD control:", NOKD_DEC or "(none)")
+print("decision checkpoint for evaluation:", FINAL_DEC, "| KD-R used:", KD_R_USED, "| KD-R matched used:", KD_RM_USED,
+      "| KD-R matched row:", KDRM_DEC or "(none)", "| Không-KD control:", NOKD_DEC or "(none)")
 '''
 
 FULL_STAGE3 = r'''
@@ -1120,14 +1145,17 @@ for split in ("val", "test"):
            *(["--verifier", VERIFIER] if VERIFIER else []))
         sh("evidencekd.eval.tables_spec", "--config", CFG["decision"], "--pipeline", os.path.join(OUT, f"pipeline_{split}_{gen}.jsonl"), "--split", split)
         preds.setdefault(split, []).append(os.path.join(REPORTS, f"preds_{split}_{gen}.jsonl"))
-    if NOKD_DEC:
-        # Table E "Không KD": same template generator / verifier, its own decisions and thresholds
+    # Table E controls: "Không KD" and KD-R on the matched-control target. Same template
+    # generator / verifier as the main row, their own decisions and thresholds.
+    for tag, dec in (("nokd", NOKD_DEC), ("kdrm", KDRM_DEC)):
+        if not dec:
+            continue
         sh("evidencekd.inference.pipeline", "--config", CFG["decision"], "--split", split, "--generator", "template",
-           "--decision", os.path.join(OUT, f"decision_{split}_nokd.jsonl"),
-           "--thresholds", os.path.join(REPORTS, "thresholds_nokd.json"), "--tag", "nokd",
+           "--decision", os.path.join(OUT, f"decision_{split}_{tag}.jsonl"),
+           "--thresholds", os.path.join(REPORTS, f"thresholds_{tag}.json"), "--tag", tag,
            *(["--verifier", VERIFIER] if VERIFIER else []))
-        sh("evidencekd.eval.tables_spec", "--config", CFG["decision"], "--pipeline", os.path.join(OUT, f"pipeline_{split}_nokd.jsonl"), "--split", split)
-        preds[split].append(os.path.join(REPORTS, f"preds_{split}_nokd.jsonl"))
+        sh("evidencekd.eval.tables_spec", "--config", CFG["decision"], "--pipeline", os.path.join(OUT, f"pipeline_{split}_{tag}.jsonl"), "--split", split)
+        preds[split].append(os.path.join(REPORTS, f"preds_{split}_{tag}.jsonl"))
     # B7 (ablation noi bo) va hai baseline MedGemma, deu tren split nay
     for tag in ("b7", "pretrained", "b4"):
         p = os.path.join(REPORTS, f"preds_{split}_{tag}.jsonl")
@@ -1147,7 +1175,10 @@ if not os.path.isfile(os.path.join(DERIVED, "trust_test.jsonl")):
     sh("evidencekd.eval.trust", "build", "--config", CFG["decision"])
 if RUN_ABLATION:
     deadline = SESSION_T0 + (SESSION_LIMIT_MIN - SAVE_RESERVE_MIN - 1) * 60   # one minute before sh() would cut it
-    rows = list(ABLATION_VARIANTS or VARIANTS) + (["full+KD-R"] if globals().get("KD_R_USED") and not ABLATION_VARIANTS else [])
+    # KD-R rows (2x2: base/full x plain/matched) only for a signal that passed the sensitivity check
+    from evidencekd.eval.ablation import EXTRA, kd_r_signal
+    ok = {"occlusion": bool(globals().get("KD_R_USED")), "matched": bool(globals().get("KD_RM_USED"))}
+    rows = list(ABLATION_VARIANTS or VARIANTS) + ([n for n in EXTRA if ok[kd_r_signal(n)]] if not ABLATION_VARIANTS else [])
     for name in rows:
         if SKIP_REST:
             break
@@ -1175,6 +1206,7 @@ for sub in ("reports", "derived", "cache"):
 os.makedirs(os.path.join(stage, "outputs"), exist_ok=True)
 keep = ["detector/detector.pt", "decision/decision_stage1.pt", "decision/decision_stage2.pt", "decision/vocab.json",
         "decision_nokd/decision_stage2.pt", "decision_nokd/vocab.json",
+        "decision_kdrm/decision_stage2.pt", "decision_kdrm/vocab.json", "decision_val_kdrm.jsonl", "decision_test_kdrm.jsonl",
         "verifier/verifier.pt", "generator_s/final", "detections_val.json", "detections_test.json",
         "decision_val.jsonl", "decision_test.jsonl", "decision_val_nokd.jsonl", "decision_test_nokd.jsonl"] + [os.path.basename(p) for p in glob.glob(os.path.join(OUT, "pipeline_*.jsonl"))]
 for k in keep:

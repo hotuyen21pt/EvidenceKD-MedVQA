@@ -186,3 +186,25 @@ def test_t4_headline_is_per_question_against_the_asked_lesion():
     assert t4_main(res)["f1"] == 0.560 and t4_main({}) == {}
     row = render({"MedGemma ft": res}, with_paper=False).splitlines()[-1]
     assert row.startswith("| MedGemma ft | 0.560 | 0.451 | 0.736 | 0.728 |")
+
+
+def test_kd_r_rows_form_a_two_by_two_of_base_full_and_occlusion_matched(tmp_path, monkeypatch):
+    import subprocess
+    from evidencekd.eval import ablation
+    from evidencekd.eval.ablation import EXTRA, kd_r_signal, merge, variant_overrides
+    assert EXTRA == {"base+KD-R": "base", "base+KD-Rm": "base", "full+KD-R": "full", "full+KD-Rm": "full"}
+    assert [kd_r_signal(n) for n in EXTRA] == ["occlusion", "matched", "occlusion", "matched"]
+    assert kd_r_signal("full") is None
+    assert variant_overrides("base+KD-R") == {"kd_r": {"signal": "occlusion"}}
+    assert variant_overrides("full+KD-Rm") == merge(variant_overrides("full"), {"kd_r": {"signal": "matched"}})
+    # a matched row continues its base's stage-1 model and reports which KD-R it used
+    cfg = _base_config(tmp_path)
+    monkeypatch.setattr(subprocess, "run", _FakeCLI())
+    assert ablation.run(cfg, "base", steps=10) == 0
+    (tmp_path / "outputs" / "ablation" / "base" / "vocab.json").write_text("{}", encoding="utf-8")  # real training writes it
+    assert ablation.run(cfg, "base+KD-Rm", steps=10) == 0
+    rep = json.loads((tmp_path / "reports" / "ablation" / "base+KD-Rm.json").read_text(encoding="utf-8"))
+    assert rep["stage"] == 2 and rep["techniques"] == ["KD-R (matched)"]
+    from evidencekd.utils.config import load_config
+    vcfg = load_config(str(tmp_path / "outputs" / "ablation" / "base+KD-Rm" / "config.yaml"))
+    assert vcfg["kd_r"]["signal"] == "matched"

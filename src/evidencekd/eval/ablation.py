@@ -55,8 +55,17 @@ VARIANTS: dict[str, set[str]] = {
     "full-cons": _ALL - GROUPS["cons"],
     "full-attn": _ALL - GROUPS["attn"],
 }
-#: extra rows run after their base variant (spec §8b.5): name -> the variant whose stage-1 checkpoint they continue
-EXTRA = {"full+KD-R": "full"}
+#: extra rows run after their base variant (spec §8b.5): name -> the variant whose stage-1 checkpoint they continue.
+#: A 2x2 of KD-R signals: alone (on base) and combined with every trust technique (on full), each with the
+#: plain occlusion target and the matched-control one ("Rm"; README "Che vùng có đối chứng").
+EXTRA = {"base+KD-R": "base", "base+KD-Rm": "base", "full+KD-R": "full", "full+KD-Rm": "full"}
+
+
+def kd_r_signal(name: str) -> str | None:
+    """The KD-R target a row trains on: ``occlusion``, ``matched``, or ``None`` for a stage-1 row."""
+    if name not in EXTRA:
+        return None
+    return "matched" if name.endswith("KD-Rm") else "occlusion"
 STEPS = ("augment", "train", "predict_val", "tune", "predict_test", "pipeline", "vindr",
          "predict_trust", "predict_trust_flip", "predict_trust_noclass", "trust")
 TAG = "abl"
@@ -74,6 +83,8 @@ def variant_overrides(name: str) -> dict:
     ov: dict = {}
     for t in sorted(VARIANTS[EXTRA.get(name, name)]):
         ov = merge(ov, TECHNIQUES[t])
+    if kd_r_signal(name):
+        ov = merge(ov, {"kd_r": {"signal": kd_r_signal(name)}})
     return ov
 
 
@@ -300,7 +311,8 @@ def run(config: str, variant: str, *, steps: int | None, limit: int | None = Non
     summary_path = os.path.join(vreports, "augment_summary.json")
     with open(os.path.join(vreports, f"trust_test_{TAG}.json"), encoding="utf-8") as f:
         trust = json.load(f)["metrics"]
-    report = {"variant": variant, "techniques": sorted(VARIANTS[EXTRA.get(variant, variant)]) + (["KD-R"] if stage == 2 else []),
+    report = {"variant": variant, "techniques": sorted(VARIANTS[EXTRA.get(variant, variant)])
+              + ([{"occlusion": "KD-R", "matched": "KD-R (matched)"}[kd_r_signal(variant)]] if stage == 2 else []),
               "overrides": variant_overrides(variant), "stage": stage, "steps": steps, "limit": limit, "seed": int(base.train.seed),
               "augment": json.load(open(summary_path, encoding="utf-8")) if os.path.isfile(summary_path) else None,
               "vindr": _vindr_summary(os.path.join(vreports, f"eval_preds_test_{TAG}.json")), "trust": trust}

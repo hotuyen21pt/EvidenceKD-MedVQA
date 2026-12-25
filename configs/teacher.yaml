@@ -32,6 +32,9 @@ kd_r:
   max_regions: 8                         # finding regions masked (anatomy never masked)
   tau: 1.0
   r_null: 0.0
+  control_k: 2                           # matched controls per region (same size, in the thorax, off every lesion);
+                                         # the cache then holds both signals: pi_t (plain) and pi_t_matched.
+                                         # 0 = plain occlusion only. Teacher passes grow ~(1 + control_k)x
   delta: 0.5                             # gate: teacher mass on the target region
   subset_fraction: 1.0                   # 0.5 = half the training images (design Q3)
   shard_size: 500

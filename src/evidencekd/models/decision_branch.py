@@ -74,10 +74,22 @@ def load_negatives(path: str) -> list[VQASample]:
     return out
 
 
-def load_kd_r_cache(cache_dir: str | None) -> dict[str, dict]:
-    """``{sample_id: {"region_ids": [...], "pi_t": [...], "weight": w}}`` from the shards."""
+KD_R_SIGNALS = ("occlusion", "matched")
+
+
+def load_kd_r_cache(cache_dir: str | None, signal: str = "occlusion") -> dict[str, dict]:
+    """``{sample_id: {"region_ids": [...], "pi_t": [...], "weight": w}}`` from the shards.
+
+    ``signal="matched"`` serves the matched-control target (``pi_t_matched`` /
+    ``weight_matched``) under the same keys, so the training loop is unchanged;
+    a row cached without controls is left out rather than silently mixing in
+    the plain occlusion target.
+    """
+    if signal not in KD_R_SIGNALS:
+        raise ValueError(f"kd_r.signal must be one of {KD_R_SIGNALS}, got {signal!r}")
     if not cache_dir or not os.path.isdir(cache_dir):
         return {}
+    sfx = "" if signal == "occlusion" else "_matched"
     out = {}
     for name in sorted(os.listdir(cache_dir)):
         if not name.endswith(".jsonl"):
@@ -85,8 +97,9 @@ def load_kd_r_cache(cache_dir: str | None) -> dict[str, dict]:
         with open(os.path.join(cache_dir, name), encoding="utf-8") as f:
             for line in f:
                 d = json.loads(line)
-                if "pi_t" in d:
-                    out[d["sample_id"]] = d
+                if "pi_t" + sfx in d:
+                    out[d["sample_id"]] = d if not sfx else {**d, "pi_t": d["pi_t" + sfx],
+                                                             "weight": d.get("weight" + sfx, 0.0)}
     return out
 
 
@@ -620,9 +633,13 @@ def train(cfg, *, stage: int, output_dir: str, init: str | None, resume: str | N
         qs = [s.question for s in train_samples + negs + augmented]
         tok = SimpleTokenizer.build(qs + ([flip_question(q) for q in qs] if flip_p > 0 else []))
         tok.save(vocab_path)
-    kd_r = load_kd_r_cache(cfg.paths.get("kd_r_cache")) if stage >= 2 else {}
+    signal = str((cfg.get("kd_r") or {}).get("signal", "occlusion"))
+    kd_r = load_kd_r_cache(cfg.paths.get("kd_r_cache"), signal=signal) if stage >= 2 else {}
     if stage >= 2:
-        print(f"[decision] KD-R cache: {len(kd_r)} samples with a target")
+        print(f"[decision] KD-R cache ({signal}): {len(kd_r)} samples with a target")
+        if signal != "occlusion" and not kd_r and float(cfg.loss.lambda_kd_r) > 0:
+            raise SystemExit(f"kd_r.signal={signal} but the cache has no {signal} target "
+                             "(teacher run with kd_r.control_k = 0?) -- refusing to train stage 2 without KD-R")
     ds = _datasets(cfg, split="train", tokenizer=tok, labels=labels, kd_r=kd_r, include_negatives=bool(negs),
                    include_augmented=bool(augmented), flip_p=flip_p, pair_p=pair_p)
     if limit:

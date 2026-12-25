@@ -175,6 +175,7 @@ RETRAIN_GENERATOR = False   # True = train lai verifier + generator S dù output
 RUN_TEACHER = True
 KD_SHARDS = 30
 KD_R_SUBSET = 0.5        # 0.5 = nửa số ảnh train (design Q3); 1.0 = tất cả
+KD_R_CONTROL_K = 2       # vùng đối chứng mỗi vùng (che có đối chứng); 0 = chỉ che thường. Teacher KD-R chạy ~(1+K) lần
 TEACHER_BUDGET_MIN = 420 # phút tối đa cho KD-R + KD-C trong phiên này (còn bị giới hạn bởi SESSION_LIMIT_MIN)
 RUN_BASELINES = True     # chạy MedGemma pretrained + B4 trên CHÍNH split này, để
                          # bảng 4-6 so sánh được cùng chế độ (spec §"Sau giai đoạn 1")
@@ -184,7 +185,7 @@ REQUIRE_ANATOMY = True         # spec: QA+Full dùng phân đoạn phổi/tim th
 KD_R_REQUIRE_SENSITIVE = True  # spec §8 "Trước KD-R": teacher không nhạy với che vùng -> bỏ KD-R
 RUN_NO_KD_CONTROL = True       # Bảng E dòng "Không KD": giai đoạn 2 cùng lịch, lambda_kd_r = 0
 REGION_SCORE_THRESHOLD = None  # ngưỡng score vùng đề xuất val/test (None = config, 0.1); B7 vẫn dùng 0.3
-RUN_ABLATION = False           # bảng ablation trustworthy (15 dòng stage 1 + "full+KD-R"); chạy nhiều phiên được
+RUN_ABLATION = True            # bảng ablation: 15 dòng stage 1 + 4 dòng KD-R (base/full x che thường/có đối chứng); chạy nhiều phiên được
 ABLATION_STEPS = None          # None = số bước của 3 epoch trên tập gốc; mọi dòng cùng số bước
 ABLATION_VARIANTS = None       # None = tất cả; ví dụ ["base", "full"] để chạy thử (SMOKE = 64)
 OFFLINE = None

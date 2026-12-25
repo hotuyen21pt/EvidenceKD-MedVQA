@@ -80,6 +80,10 @@ model:
   class_emb_drop: 0.0           # AT2: while training, hide a region's disease label with this probability,
                                 #      so the model must look at the image, not just match the label
 
+kd_r:
+  signal: occlusion         # stage-2 KD-R target: occlusion (plain mask) | matched (minus a same-size
+                            # control mask; needs teacher kd_r.control_k > 0). README "Che vùng có đối chứng"
+
 loss:
   lambda_rel: 1.0
   lambda_align: 1.0

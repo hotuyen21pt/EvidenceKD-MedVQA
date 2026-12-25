@@ -27,8 +27,9 @@ import time
 
 from evidencekd.data.regions import load_region_sets
 from evidencekd.data.vindr_processed import load_images, load_samples, splits_from_images
-from evidencekd.kd.kd_r import (counterfactual_relevance, expected_calibration_error, fit_temperature,
-                                gate_weight, scaled_confidence, target_mass, teacher_distribution)
+from evidencekd.facts.geometry import A_THORAX
+from evidencekd.kd.kd_r import (control_boxes, expected_calibration_error, fit_temperature, gate_weight,
+                                kd_r_signals, scaled_confidence, target_mass)
 from evidencekd.models.decision_branch import load_labels
 from evidencekd.teacher.prompts import canonical_answer, teacher_named_finding
 from evidencekd.utils.config import load_config
@@ -121,13 +122,15 @@ def generate_shard(cfg, *, shard: int, n_shards: int, limit: int | None = None, 
     teacher = MedGemmaTeacher(cfg, adapter=adapter)
     header = {"header": True, "teacher_model_id": cfg.model.name, "adapter": teacher.adapter,
               "prompt_version": "vindr_prompts.build_messages/norm1000", "mask_method": cfg.kd_r.mask_method,
-              "tau": float(cfg.kd_r.tau), "r_null": float(cfg.kd_r.r_null), "a_star": "answer without <loc>"}
+              "tau": float(cfg.kd_r.tau), "r_null": float(cfg.kd_r.r_null), "a_star": "answer without <loc>",
+              "control_k": int(cfg.kd_r.get("control_k", 0))}
     if not done:
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(header) + "\n")
 
     max_regions = int(cfg.kd_r.max_regions)
     bs = int(cfg.kd_r.get("batch_images", 3))
+    k_ctrl = int(cfg.kd_r.get("control_k", 0))
     t0 = time.time()
     with open(path, "a", encoding="utf-8") as f:
         for k, s in enumerate(todo):
@@ -136,19 +139,31 @@ def generate_shard(cfg, *, shard: int, n_shards: int, limit: int | None = None, 
             img = Image.open(os.path.join(cfg.paths.dataset_dir, s.image_path)).convert("RGB")
             fx, fy = img.width / max(rs.width, 1), img.height / max(rs.height, 1)
             a_star = canonical_answer(s.answer)
-            ims = [img] + [mask_region(img, r.box, fx, fy, method=cfg.kd_r.mask_method,
-                                       fill=int(cfg.kd_r.get("fill_value", 0)),
-                                       blur_sigma=float(cfg.kd_r.get("blur_sigma", 8.0))) for r in regs]
+
+            def hide(box):
+                return mask_region(img, box, fx, fy, method=cfg.kd_r.mask_method, fill=int(cfg.kd_r.get("fill_value", 0)),
+                                   blur_sigma=float(cfg.kd_r.get("blur_sigma", 8.0)))
+
+            # matched controls: same size as each region, in the thorax, off every lesion of the image
+            thorax = next((r.box for r in rs.anatomy_regions if r.id == A_THORAX), None)
+            lesions = [r.box for r in rs.finding_regions]
+            ctrl = [control_boxes(r.box, avoid=lesions, area=thorax, width=rs.width, height=rs.height, k=k_ctrl,
+                                  seed=f"{s.sample_id}:{r.id}") for r in regs] if k_ctrl else []
+            ims = [img] + [hide(r.box) for r in regs] + [hide(b) for cs in ctrl for b, _ in cs]
             logps, bs = logprob_in_batches(teacher, ims, s.question, a_star, bs)
-            logp0, masked = logps[0], logps[1:]
-            rel = [counterfactual_relevance(logp0, lm) if math.isfinite(lm) else 0.0 for lm in masked]
-            pi_t = teacher_distribution(rel, r_null=float(cfg.kd_r.r_null), tau=float(cfg.kd_r.tau)) if rel else [1.0]
+            m = len(regs)
+            logp0, masked, flat = logps[0], logps[1:1 + m], logps[1 + m:]
+            logp_control = [flat[i * k_ctrl:(i + 1) * k_ctrl] for i in range(m)] if k_ctrl else None
+            sig = kd_r_signals(logp0, masked, logp_control, r_null=float(cfg.kd_r.r_null), tau=float(cfg.kd_r.tau))
             gen = teacher.generate([img], [s.question])[0]
             row = {"sample_id": s.sample_id, "image_id": s.image_id, "region_ids": [r.id for r in regs],
-                   "a_star": a_star, "logp_original": logp0, "logp_masked": masked, "relevance": rel,
-                   "pi_t": pi_t, "teacher_answer": gen,
+                   "a_star": a_star, "logp_original": logp0, "logp_masked": masked, **sig,
+                   "teacher_answer": gen,
                    "teacher_correct": teacher_named_finding(gen, s.gt_finding),
                    "confidence_raw": float(math.exp(logp0)) if math.isfinite(logp0) else 0.0}
+            if k_ctrl:
+                row["logp_control"] = logp_control
+                row["control_overlap"] = [round(sum(ov for _, ov in cs) / len(cs), 4) for cs in ctrl]
             f.write(json.dumps(row, ensure_ascii=False) + "\n"); f.flush()
             if (k + 1) % 20 == 0:
                 el = time.time() - t0
@@ -199,6 +214,8 @@ def gate_shards(cfg, *, delta: float | None = None, temperature: float | None = 
         calib = {"confidence_source": "raw" if T == 1.0 else "fixed_temperature"}
     stats = {"n": 0, "passed": 0, "teacher_wrong": 0, "mass_below_delta": 0, "zero_confidence": 0,
              "delta": delta, "temperature": T, **calib, "mean_null_mass": 0.0, "mean_offtarget_mass": 0.0}
+    matched = {"n": 0, "passed": 0, "teacher_wrong": 0, "mass_below_delta": 0, "zero_confidence": 0,
+               "mean_null_mass": 0.0, "mean_offtarget_mass": 0.0}
     for p in paths:
         new_lines = []
         with open(p, encoding="utf-8") as f:
@@ -208,34 +225,43 @@ def gate_shards(cfg, *, delta: float | None = None, temperature: float | None = 
                     new_lines.append(d); continue
                 lab = labels.get(d["sample_id"])
                 tgt = [i for i, rid in enumerate(d["region_ids"]) if lab and rid in lab.target_regions]
-                mass = target_mass(d["pi_t"], tgt) if tgt else 0.0
                 conf = scaled_confidence(float(d["logp_original"]), T)
-                g = gate_weight(teacher_correct=bool(d["teacher_correct"]), mass=mass, confidence=conf, delta=delta,
-                                use_correctness=use_correctness, use_mass=use_mass, use_confidence=use_confidence)
-                d["mass"] = mass; d["confidence"] = conf; d["weight"] = g.weight; d["gate_reason"] = g.reason
-                stats["n"] += 1
-                stats["passed"] += g.passed
-                if g.reason in stats:
-                    stats[g.reason] += 1
-                stats["mean_null_mass"] += d["pi_t"][-1]
-                stats["mean_offtarget_mass"] += (1.0 - d["pi_t"][-1] - mass)
+                d["confidence"] = conf
+                # each signal is gated on its own target mass (suffix "" = occlusion, "_matched")
+                for suffix, st in (("", stats), ("_matched", matched)):
+                    if "pi_t" + suffix not in d:
+                        continue
+                    pi = d["pi_t" + suffix]
+                    mass = target_mass(pi, tgt) if tgt else 0.0
+                    g = gate_weight(teacher_correct=bool(d["teacher_correct"]), mass=mass, confidence=conf, delta=delta,
+                                    use_correctness=use_correctness, use_mass=use_mass, use_confidence=use_confidence)
+                    d["mass" + suffix] = mass; d["weight" + suffix] = g.weight; d["gate_reason" + suffix] = g.reason
+                    st["n"] += 1
+                    st["passed"] += g.passed
+                    if g.reason in st:
+                        st[g.reason] += 1
+                    st["mean_null_mass"] += pi[-1]
+                    st["mean_offtarget_mass"] += (1.0 - pi[-1] - mass)
                 new_lines.append(d); rows.append(d)
         if random_gate:
             rng = random.Random(seed)
-            keep = stats["passed"]
             cand = [d for d in new_lines if not d.get("header")]
-            rng.shuffle(cand)
-            chosen = {d["sample_id"] for d in cand[:keep]}
-            for d in new_lines:
-                if not d.get("header"):
-                    d["weight"] = 1.0 if d["sample_id"] in chosen else 0.0
-                    d["gate_reason"] = "random"
+            for suffix, st in (("", stats), ("_matched", matched)):
+                pool = [d for d in cand if "pi_t" + suffix in d]
+                rng.shuffle(pool)
+                chosen = {d["sample_id"] for d in pool[:st["passed"]]}
+                for d in pool:
+                    d["weight" + suffix] = 1.0 if d["sample_id"] in chosen else 0.0
+                    d["gate_reason" + suffix] = "random"
         with open(p, "w", encoding="utf-8") as f:
             for d in new_lines:
                 f.write(json.dumps(d, ensure_ascii=False) + "\n")
-    if stats["n"]:
-        stats["mean_null_mass"] /= stats["n"]; stats["mean_offtarget_mass"] /= stats["n"]
-        stats["retention"] = stats["passed"] / stats["n"]
+    for st in (stats, matched):
+        if st["n"]:
+            st["mean_null_mass"] /= st["n"]; st["mean_offtarget_mass"] /= st["n"]
+            st["retention"] = st["passed"] / st["n"]
+    if matched["n"]:
+        stats["matched"] = matched
     print(json.dumps(stats, indent=1))
     os.makedirs(cfg.paths.get("reports_dir", "reports"), exist_ok=True)
     with open(os.path.join(cfg.paths.get("reports_dir", "reports"), "kd_r_gate.json"), "w") as f:
@@ -243,12 +269,33 @@ def gate_shards(cfg, *, delta: float | None = None, temperature: float | None = 
     return stats
 
 
+def _sensitivity_block(drops: list[float], null: list[float], off: list[float]) -> dict:
+    n = len(drops)
+    if n == 0:
+        return {"n": 0, "sensitive": False}
+    mean = sum(drops) / n
+    rng = random.Random(0)
+    boots = sorted(sum(drops[rng.randrange(n)] for _ in range(n)) / n for _ in range(500))
+    return {"n": n, "mean_drop_target": mean, "ci95": [boots[12], boots[487]],
+            "share_positive_drop": sum(x > 0 for x in drops) / n,
+            "mean_null_mass": sum(null) / n, "mean_offtarget_mass": sum(off) / n,
+            "sensitive": boots[12] > 0 and (sum(off) / n) > 0.05}
+
+
 def teacher_sensitivity(cfg) -> dict:
     """Spec §8 entry check ("Trước KD-R"): is the teacher sensitive to masking
-    the target region, and is there mass off-target? From the cache."""
+    the target region, and is there mass off-target? From the cache.
+
+    Top-level keys are the plain occlusion signal (unchanged). When the cache
+    has matched controls, ``matched`` holds the same check on the matched
+    signal (drop minus the control's drop), and ``control_drop_target`` is the
+    mean drop from masking only a same-size control -- the mask artifact
+    itself, reported next to ``mean_drop_target``. Written to
+    ``reports/kd_r_sensitivity.json``.
+    """
     cache_dir = os.path.join(cfg.paths.cache_dir, "kd_r")
     labels = load_labels(os.path.join(cfg.paths.derived_dir, "labels_train.jsonl"))
-    drops, null, off = [], [], []
+    occ = ([], [], []); mat = ([], [], []); ctrl = []
     for name in sorted(os.listdir(cache_dir)):
         if not name.endswith(".jsonl"):
             continue
@@ -259,25 +306,29 @@ def teacher_sensitivity(cfg) -> dict:
                     continue
                 lab = labels.get(d["sample_id"])
                 tgt = [i for i, rid in enumerate(d["region_ids"]) if lab and rid in lab.target_regions]
-                if tgt and math.isfinite(d["logp_original"]):
-                    drops.append(max(d["logp_original"] - d["logp_masked"][i] for i in tgt))
-                    m = target_mass(d["pi_t"], tgt)
-                    null.append(d["pi_t"][-1]); off.append(1.0 - d["pi_t"][-1] - m)
-    n = len(drops)
-    if n == 0:
-        return {"n": 0}
-    mean = sum(drops) / n
-    rng = random.Random(0)
-    boots = []
-    for _ in range(500):
-        b = [drops[rng.randrange(n)] for _ in range(n)]
-        boots.append(sum(b) / n)
-    boots.sort()
-    out = {"n": n, "mean_drop_target": mean, "ci95": [boots[12], boots[487]],
-           "share_positive_drop": sum(x > 0 for x in drops) / n,
-           "mean_null_mass": sum(null) / n, "mean_offtarget_mass": sum(off) / n,
-           "sensitive": boots[12] > 0 and (sum(off) / n) > 0.05}
+                if not tgt or not math.isfinite(d["logp_original"]):
+                    continue
+                drop = {i: d["logp_original"] - d["logp_masked"][i] for i in tgt}
+                m = target_mass(d["pi_t"], tgt)
+                occ[0].append(max(drop.values())); occ[1].append(d["pi_t"][-1]); occ[2].append(1.0 - d["pi_t"][-1] - m)
+                cd = d.get("control_drop")
+                if "pi_t_matched" in d and cd:
+                    pairs = [(drop[i] - cd[i], cd[i]) for i in tgt if cd[i] is not None and math.isfinite(drop[i])]
+                    if pairs:
+                        best = max(pairs)
+                        mm = target_mass(d["pi_t_matched"], tgt)
+                        mat[0].append(best[0]); mat[1].append(d["pi_t_matched"][-1])
+                        mat[2].append(1.0 - d["pi_t_matched"][-1] - mm)
+                        ctrl.append(best[1])
+    out = _sensitivity_block(*occ)
+    if mat[0]:
+        out["control_drop_target"] = sum(ctrl) / len(ctrl)
+        out["matched"] = _sensitivity_block(*mat)
     print(json.dumps(out, indent=1))
+    rep = cfg.paths.get("reports_dir", "reports")
+    os.makedirs(rep, exist_ok=True)
+    with open(os.path.join(rep, "kd_r_sensitivity.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=2)
     return out
 
 
@@ -296,6 +347,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-confidence", action="store_true")
     ap.add_argument("--random-gate", action="store_true")
     ap.add_argument("--sensitivity", action="store_true")
+    ap.add_argument("--signal", choices=("occlusion", "matched"), default="occlusion",
+                    help="with --sensitivity: which signal decides the exit code")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     if args.gate:
@@ -304,7 +357,8 @@ def main(argv=None) -> int:
         return 0
     if args.sensitivity:
         out = teacher_sensitivity(cfg)
-        return 0 if out.get("sensitive", False) else 1
+        block = out if args.signal == "occlusion" else out.get("matched", {})
+        return 0 if block.get("sensitive", False) else 1
     generate_shard(cfg, shard=args.shard, n_shards=args.n_shards, limit=args.limit, adapter=args.adapter)
     return 0
 

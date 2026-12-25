@@ -134,6 +134,106 @@ def target_mass(
     return sum(distribution[i] for i in target_indices)
 
 
+# ---------------------------------------------------------------------------
+# Matched-control occlusion (README "Che vùng có đối chứng", MATH.md §6.11)
+# ---------------------------------------------------------------------------
+def control_boxes(box, *, avoid, area, width: float, height: float, k: int, seed: str,
+                  tries: int = 64) -> list:
+    """``k`` control boxes for ``box``: same size, inside ``area``, off every box in ``avoid``.
+
+    Masking a control hides as many pixels as masking the region, so its drop in
+    answer log-probability is the part caused by the mask itself (an out-of-
+    distribution patch), not by the evidence. Subtracting it is what
+    :func:`matched_relevance` does.
+
+    Placement is uniform at random from ``random.Random(seed)`` (a string seed
+    such as ``"<sample_id>:<region_id>"`` gives the same boxes on every run).
+    When ``area`` cannot hold the box it falls back to the whole image; a box
+    larger than the image is clamped to it. If fewer than ``k`` placements in
+    ``tries`` avoid every lesion, the least-overlapping ones fill the rest.
+
+    Returns ``[(Box, overlap), ...]`` where ``overlap`` is the fraction of the
+    control's area covered by ``avoid`` boxes (capped at 1), so a fallback is
+    visible in the cache rather than silent.
+    """
+    import random
+
+    from evidencekd.data.boxes import Box
+
+    if k <= 0:
+        return []
+    w, h = min(box.width, float(width)), min(box.height, float(height))
+    if area is not None:
+        ax0, ay0 = max(0.0, area.x_min), max(0.0, area.y_min)
+        ax1, ay1 = min(float(width), area.x_max), min(float(height), area.y_max)
+    if area is None or w > ax1 - ax0 or h > ay1 - ay0:
+        ax0, ay0, ax1, ay1 = 0.0, 0.0, float(width), float(height)
+    rng = random.Random(seed)
+    cell = max(w * h, 1e-9)
+
+    def overlap(x0: float, y0: float) -> float:
+        tot = 0.0
+        for a in avoid:
+            iw = min(x0 + w, a.x_max) - max(x0, a.x_min)
+            ih = min(y0 + h, a.y_max) - max(y0, a.y_min)
+            if iw > 0 and ih > 0:
+                tot += iw * ih
+        return min(1.0, tot / cell)
+
+    free, rest = [], []
+    for _ in range(max(tries, k)):
+        x0 = ax0 + rng.random() * (ax1 - ax0 - w)
+        y0 = ay0 + rng.random() * (ay1 - ay0 - h)
+        ov = overlap(x0, y0)
+        (free if ov == 0.0 else rest).append((Box(x0, y0, x0 + w, y0 + h, "control"), ov))
+        if len(free) >= k:
+            break
+    rest.sort(key=lambda t: t[1])
+    return (free + rest)[:k]
+
+
+def matched_relevance(logp_original: float, logp_masked: float, logp_controls) -> float:
+    """``max(0, drop(region) - mean drop(controls))``; non-finite controls are skipped.
+
+    >>> round(matched_relevance(-0.35, -1.62, [-0.55, -0.75]), 6)
+    0.97
+    """
+    if not (math.isfinite(logp_original) and math.isfinite(logp_masked)):
+        raise KDRError(f"non-finite log-probabilities: orig={logp_original}, masked={logp_masked}")
+    drops = [logp_original - c for c in logp_controls if math.isfinite(c)]
+    if not drops:
+        raise KDRError("no finite control log-probability")
+    return max(0.0, (logp_original - logp_masked) - sum(drops) / len(drops))
+
+
+def kd_r_signals(logp_original: float, logp_masked, logp_controls=None, *,
+                 r_null: float = 0.0, tau: float = 1.0) -> dict:
+    """Both KD-R targets from the teacher's log-probabilities of one question.
+
+    Always ``relevance`` / ``pi_t`` (plain occlusion, the original signal). With
+    ``logp_controls`` (one list per region) also ``relevance_matched`` /
+    ``pi_t_matched`` and ``control_drop`` (mean drop of the controls, ``None``
+    when none was finite). A region whose masked log-prob is non-finite gets
+    relevance 0 in both signals, as before.
+    """
+    rel = [counterfactual_relevance(logp_original, lm) if math.isfinite(lm) else 0.0 for lm in logp_masked]
+    out = {"relevance": rel,
+           "pi_t": teacher_distribution(rel, r_null=r_null, tau=tau) if rel else [1.0]}
+    if logp_controls is None:
+        return out
+    rm, cd = [], []
+    for lm, cs in zip(logp_masked, logp_controls):
+        finite = [logp_original - c for c in cs if math.isfinite(c)]
+        cd.append(sum(finite) / len(finite) if finite else None)
+        try:
+            rm.append(matched_relevance(logp_original, lm, cs))
+        except KDRError:
+            rm.append(0.0)
+    out.update({"relevance_matched": rm, "control_drop": cd,
+                "pi_t_matched": teacher_distribution(rm, r_null=r_null, tau=tau) if rm else [1.0]})
+    return out
+
+
 @dataclass(frozen=True)
 class SampleGate:
     """The result of applying the KD-R gate to one sample."""
